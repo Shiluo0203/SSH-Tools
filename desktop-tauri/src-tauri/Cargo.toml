@@ -1,0 +1,44 @@
+[package]
+name = "sshtools"
+version = "0.3.38"
+description = "SSH Tools Desktop"
+edition = "2021"
+rust-version = "1.89"
+
+[lib]
+name = "sshtools_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "fs"] }
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "4.0"
+rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
+arboard = "3.4"
+base64 = "0.22"
+chrono = "0.4"
+aes = "0.8"
+cipher = "0.4"
+generic-array = "0.14"
+hmac = "0.12"
+sha2 = "0.10"
+dirs = "7"
+tauri-plugin-dialog = "2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", features = ["Win32_Security_Cryptography", "Win32_Security_Credentials", "Win32_Foundation"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+

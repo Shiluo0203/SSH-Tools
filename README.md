@@ -1,0 +1,55 @@
+# SSH Tools
+
+SSH Tools 是一个基于 Tauri 2 + React + Rust 的桌面 SSH / SFTP / MQTT 工作台，提供 Windows 与 Ubuntu 版本。
+
+## 当前版本
+
+- 版本：`0.3.38`
+- Windows：`release/SSHTools-0.3.38.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.38-amd64.deb`
+
+## 安装
+
+### Windows
+
+直接运行 `release/SSHTools-0.3.38.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+
+### Ubuntu
+
+```bash
+sudo dpkg -i linux/SSHTools-0.3.38-amd64.deb
+sudo apt-get install -f
+```
+
+## 功能
+
+- SSH 终端（含主机分组、密钥/密码认证、跳板机）
+- SFTP 文件管理（单文件/批量下载、上传文件与文件夹、重命名、删除、远程目录大小）
+- 远程日志查看与关键字高亮
+- MQTT Broker 管理与发布/订阅
+- 端口转发
+- 内置文本编辑器与快捷命令
+
+## 0.3.38 修复
+
+- 修复 Linux 下 SFTP 本地路径分隔符错误。
+- 所有删除类操作改为应用内确认框，Linux WebKitGTK 下取消/确认行为一致。
+
+## 从源码构建
+
+源码位于 `desktop-tauri/`。
+
+```bash
+cd desktop-tauri
+npm install
+npm run build
+npx tauri build
+```
+
+需要 Node.js 20+、Rust 1.89+ 和 Tauri 2 对应平台依赖。
+
+### Ubuntu 依赖示例
+
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+```

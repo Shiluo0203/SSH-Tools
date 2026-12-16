@@ -1,0 +1,1103 @@
+//! 文件层：远程 SFTP 浏览/传输 + 本地文件浏览 + 远程日志读取
+//!
+//! 设计参照 HexHub / Edge Tools 的共同做法：
+//! - 目录列表一次 readdir 拿全字段，不做逐条 stat
+//! - 传输按字节回调进度，可取消，失败单独报错
+//! - 本地与远程用同一套条目结构，双栏直接复用
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::io::SeekFrom;
+
+use russh_sftp::client::{Config as SftpConfig, SftpSession};
+use russh_sftp::protocol::FileType;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+use crate::ssh::{self, SshState};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub mtime: i64,
+    pub perms: String,
+}
+
+const MAX_EDIT_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFile {
+    pub name: String,
+    pub content: String,
+    pub size: u64,
+    pub eol: String,
+    pub bom: bool,
+}
+
+#[derive(Default, Clone)]
+pub struct FsState {
+    cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferProgress {
+    transfer_id: String,
+    name: String,
+    transferred: u64,
+    total: u64,
+    state: String,
+    message: String,
+}
+
+fn emit(app: &AppHandle, p: TransferProgress) {
+    let _ = app.emit("transfer:progress", p);
+}
+
+async fn sftp_for(state: &SshState, host_id: i64) -> Result<SftpSession, String> {
+    let handle = ssh::get_handle(state, host_id, None).await?;
+    let channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("打开 SFTP 通道失败：{e}"))?;
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .map_err(|e| format!("请求 sftp 子系统失败：{e}"))?;
+    // russh-sftp 默认 10 秒请求超时，且单文件会排队 16 个读请求。
+    // 机器人/嵌入式设备繁忙时容易因此误报失败：减少在途请求，允许高延迟链路慢一些回应。
+    let mut config = SftpConfig::default();
+    config.request_timeout_secs = 120;
+    config.max_concurrent_reads = 4;
+    config.max_concurrent_writes = 8;
+    SftpSession::new_with_config(channel.into_stream(), config)
+        .await
+        .map_err(|e| format!("初始化 SFTP 会话失败：{e}"))
+}
+
+fn mode_string(mode: Option<u32>, is_dir: bool, is_link: bool) -> String {
+    let m = mode.unwrap_or(0);
+    let mut s = String::with_capacity(10);
+    s.push(if is_link {
+        'l'
+    } else if is_dir {
+        'd'
+    } else {
+        '-'
+    });
+    let bits = [
+        (0o400, 'r'),
+        (0o200, 'w'),
+        (0o100, 'x'),
+        (0o040, 'r'),
+        (0o020, 'w'),
+        (0o010, 'x'),
+        (0o004, 'r'),
+        (0o002, 'w'),
+        (0o001, 'x'),
+    ];
+    for (bit, ch) in bits {
+        s.push(if m & bit != 0 { ch } else { '-' });
+    }
+    s
+}
+
+fn join_remote(dir: &str, name: &str) -> String {
+    if dir.ends_with('/') {
+        format!("{dir}{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn base_name(path: &str) -> String {
+    path.rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// 内置编辑器只允许普通文本文件；日志、系统凭据与伪文件一律拒绝。
+fn edit_block_reason(path: &str) -> Option<&'static str> {
+    let norm = path.replace('\\', "/").to_lowercase();
+    let name = norm.rsplit('/').next().unwrap_or("");
+    if norm.contains("/var/log/") || norm.ends_with("/var/log") {
+        return Some("系统日志目录中的文件不支持编辑");
+    }
+    if norm.starts_with("/proc/")
+        || norm.starts_with("/sys/")
+        || norm.starts_with("/dev/")
+        || norm.starts_with("/run/")
+    {
+        return Some("系统运行时文件不支持编辑");
+    }
+    if norm == "/etc/shadow"
+        || norm == "/etc/gshadow"
+        || norm == "/etc/sudoers"
+        || norm.starts_with("/etc/sudoers.d/")
+    {
+        return Some("系统凭据文件不支持编辑");
+    }
+    if name.ends_with(".log")
+        || name.contains(".log.")
+        || name.ends_with(".log.gz")
+        || matches!(
+            name,
+            "syslog" | "messages" | "secure" | "auth.log" | "wtmp" | "btmp" | "lastlog"
+        )
+    {
+        return Some("日志文件不支持编辑");
+    }
+    None
+}
+
+fn text_file_from_bytes(path: &str, bytes: Vec<u8>) -> Result<TextFile, String> {
+    if bytes.len() as u64 > MAX_EDIT_BYTES {
+        return Err(format!(
+            "文件超过 {} MB，暂不支持在编辑器中打开",
+            MAX_EDIT_BYTES / 1024 / 1024
+        ));
+    }
+    if bytes.iter().any(|b| *b == 0) {
+        return Err("这是二进制文件，暂不支持编辑".to_string());
+    }
+    let (bom, body) = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        (true, &bytes[3..])
+    } else {
+        (false, &bytes[..])
+    };
+    let raw = std::str::from_utf8(body)
+        .map_err(|_| "文件不是 UTF-8 文本，暂不支持编辑".to_string())?
+        .to_string();
+    let eol = if raw.contains("\r\n") { "CRLF" } else { "LF" }.to_string();
+    let content = raw.replace("\r\n", "\n").replace('\r', "\n");
+    Ok(TextFile {
+        name: base_name(path),
+        content,
+        size: bytes.len() as u64,
+        eol,
+        bom,
+    })
+}
+
+fn text_to_bytes(content: &str, eol: &str, bom: bool) -> Result<Vec<u8>, String> {
+    let mut encoded = if eol == "CRLF" {
+        content.replace('\n', "\r\n")
+    } else {
+        content.to_string()
+    };
+    if bom {
+        encoded.insert_str(0, "\u{feff}");
+    }
+    let bytes = encoded.into_bytes();
+    if bytes.len() as u64 > MAX_EDIT_BYTES {
+        return Err(format!(
+            "内容超过 {} MB，未保存",
+            MAX_EDIT_BYTES / 1024 / 1024
+        ));
+    }
+    Ok(bytes)
+}
+
+// ==================== 远程 ====================
+
+#[tauri::command]
+pub async fn sftp_home(state: State<'_, SshState>, host_id: i64) -> Result<String, String> {
+    let sftp = sftp_for(&state, host_id).await?;
+    let home = sftp
+        .canonicalize(".")
+        .await
+        .map_err(|e| format!("获取家目录失败：{e}"))?;
+    let _ = sftp.close().await;
+    Ok(home.to_string())
+}
+
+#[tauri::command]
+pub async fn sftp_list(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+) -> Result<Vec<FsEntry>, String> {
+    let sftp = sftp_for(&state, host_id).await?;
+    let mut entries = Vec::new();
+    let dir = sftp
+        .read_dir(path.as_str())
+        .await
+        .map_err(|e| format!("读取目录 {path} 失败：{e}"))?;
+    for item in dir {
+        let name = item.file_name();
+        if name == "." || name == ".." {
+            continue;
+        }
+        let meta = item.metadata();
+        let ftype: FileType = meta.file_type();
+        let is_dir = ftype.is_dir();
+        let is_symlink = ftype.is_symlink();
+        entries.push(FsEntry {
+            name: name.clone(),
+            path: join_remote(&path, &name),
+            is_dir,
+            is_symlink,
+            size: meta.size.unwrap_or(0),
+            mtime: meta.mtime.map(|v| v as i64).unwrap_or(0),
+            perms: mode_string(meta.permissions, is_dir, is_symlink),
+        });
+    }
+    let _ = sftp.close().await;
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(entries)
+}
+
+#[tauri::command]
+pub async fn sftp_dir_size(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+) -> Result<u64, String> {
+    let sftp = sftp_for(&state, host_id).await?;
+    let mut total = 0u64;
+    let mut stack = vec![path.clone()];
+    while let Some(dir) = stack.pop() {
+        let list = sftp
+            .read_dir(dir.as_str())
+            .await
+            .map_err(|e| format!("统计目录 {dir} 失败：{e}"))?;
+        for item in list {
+            let name = item.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let meta = item.metadata();
+            let ftype: FileType = meta.file_type();
+            // 软链接不跟随，避免目录环和重复计数
+            if ftype.is_symlink() {
+                continue;
+            }
+            let child = join_remote(&dir, &name);
+            if ftype.is_dir() {
+                stack.push(child);
+            } else {
+                total = total.saturating_add(meta.size.unwrap_or(0));
+            }
+        }
+    }
+    let _ = sftp.close().await;
+    Ok(total)
+}
+
+#[tauri::command]
+pub async fn sftp_mkdir(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+) -> Result<(), String> {
+    let sftp = sftp_for(&state, host_id).await?;
+    let res = sftp.create_dir(path.as_str()).await;
+    let _ = sftp.close().await;
+    res.map_err(|e| format!("新建目录失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn sftp_rename(
+    state: State<'_, SshState>,
+    host_id: i64,
+    from: String,
+    to: String,
+) -> Result<(), String> {
+    let sftp = sftp_for(&state, host_id).await?;
+    let res = sftp.rename(from.as_str(), to.as_str()).await;
+    let _ = sftp.close().await;
+    res.map_err(|e| format!("重命名失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn sftp_delete(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+) -> Result<(), String> {
+    let sftp = sftp_for(&state, host_id).await?;
+    let meta = sftp
+        .metadata(path.as_str())
+        .await
+        .map_err(|e| format!("读取 {path} 失败：{e}"))?;
+    let res = if meta.file_type().is_dir() {
+        sftp.remove_dir(path.as_str()).await
+    } else {
+        sftp.remove_file(path.as_str()).await
+    };
+    let _ = sftp.close().await;
+    res.map_err(|e| format!("删除失败：{e}"))
+}
+
+fn partial_download_path(target: &Path, transfer_id: &str) -> PathBuf {
+    let safe_id: String = transfer_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    let mut name = target.as_os_str().to_os_string();
+    name.push(format!(".{safe_id}.sshtools-part"));
+    PathBuf::from(name)
+}
+
+fn retryable_download_error(message: &str) -> bool {
+    !message.contains("已取消") && !message.contains("本地") && !message.contains("直接下载目录")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_attempt(
+    app: &AppHandle,
+    state: &SshState,
+    host_id: i64,
+    remote_path: &str,
+    part: &Path,
+    name: &str,
+    transfer_id: &str,
+    total_out: &mut u64,
+    cancel: &AtomicBool,
+) -> Result<u64, String> {
+    let sftp = sftp_for(state, host_id).await?;
+    let meta = sftp
+        .metadata(remote_path)
+        .await
+        .map_err(|e| format!("读取 {remote_path} 失败：{e}"))?;
+    if meta.file_type().is_dir() {
+        return Err("暂不支持直接下载目录，请进入目录后选择文件".to_string());
+    }
+    let total = meta.size.unwrap_or(0);
+    *total_out = total;
+
+    let mut done = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+    if total > 0 && done > total {
+        tokio::fs::remove_file(part).await.map_err(|e| format!("清理本地临时文件失败：{e}"))?;
+        done = 0;
+    }
+    if total > 0 && done == total {
+        let _ = sftp.close().await;
+        return Ok(done);
+    }
+
+    let mut remote = sftp
+        .open(remote_path)
+        .await
+        .map_err(|e| format!("打开远程文件失败：{e}"))?;
+    if done > 0 {
+        remote
+            .seek(SeekFrom::Start(done))
+            .await
+            .map_err(|e| format!("定位远程续传位置失败：{e}"))?;
+    }
+    let mut local = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(part)
+        .await
+        .map_err(|e| format!("打开本地临时文件失败：{e}"))?;
+    if done == 0 {
+        local.set_len(0).await.map_err(|e| format!("清空本地临时文件失败：{e}"))?;
+    }
+    local
+        .seek(SeekFrom::Start(done))
+        .await
+        .map_err(|e| format!("定位本地续传位置失败：{e}"))?;
+
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut last = Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = local.flush().await;
+            return Err("已取消".to_string());
+        }
+        let n = remote
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("读取远程数据失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        local
+            .write_all(&buf[..n])
+            .await
+            .map_err(|e| format!("写入本地文件失败：{e}"))?;
+        done += n as u64;
+        if last.elapsed() > Duration::from_millis(150) || (total > 0 && done >= total) {
+            emit(
+                app,
+                TransferProgress {
+                    transfer_id: transfer_id.to_string(),
+                    name: name.to_string(),
+                    transferred: done,
+                    total,
+                    state: "running".into(),
+                    message: String::new(),
+                },
+            );
+            last = Instant::now();
+        }
+    }
+    local.flush().await.map_err(|e| format!("写入本地文件失败：{e}"))?;
+    if total > 0 && done != total {
+        return Err(format!("远程数据不完整：已接收 {done}/{total} 字节"));
+    }
+    let _ = sftp.close().await;
+    Ok(done)
+}
+
+#[tauri::command]
+pub async fn sftp_download(
+    app: AppHandle,
+    state: State<'_, SshState>,
+    fs_state: State<'_, FsState>,
+    host_id: i64,
+    remote_path: String,
+    local_path: String,
+    transfer_id: String,
+    on_exists: Option<String>,
+) -> Result<u64, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    fs_state
+        .cancels
+        .lock()
+        .unwrap()
+        .insert(transfer_id.clone(), cancel.clone());
+
+    let name = Path::new(&remote_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| remote_path.clone());
+    let policy = on_exists.unwrap_or_else(|| "overwrite".into());
+
+    let result = async {
+        let mut target = PathBuf::from(&local_path);
+        if tokio::fs::try_exists(&target).await.unwrap_or(false) {
+            match policy.as_str() {
+                "skip" => return Ok(SkipMark::Skipped),
+                "rename" => target = free_local_path(&target),
+                _ => {}
+            }
+        }
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("创建本地目录失败：{e}"))?;
+        }
+
+        // 先写同目录临时文件，下载完整后再替换；失败重试从已有字节位置继续，
+        // 不会留下半个正式文件，也不会在下载开始时破坏已有同名文件。
+        let part = partial_download_path(&target, &transfer_id);
+        let mut total = 0;
+        let mut done = 0;
+        let mut completed = false;
+        let mut last_error = String::new();
+        for attempt in 1..=3 {
+            match download_attempt(
+                &app,
+                &state,
+                host_id,
+                &remote_path,
+                &part,
+                &name,
+                &transfer_id,
+                &mut total,
+                &cancel,
+            )
+            .await
+            {
+                Ok(n) => {
+                    done = n;
+                    completed = true;
+                    break;
+                }
+                Err(e) => {
+                    let can_retry = retryable_download_error(&e) && attempt < 3;
+                    last_error = e;
+                    if !can_retry {
+                        break;
+                    }
+                    let transferred = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+                    emit(
+                        &app,
+                        TransferProgress {
+                            transfer_id: transfer_id.clone(),
+                            name: name.clone(),
+                            transferred,
+                            total,
+                            state: "running".into(),
+                            message: format!("连接波动，正在续传（第 {}/3 次）", attempt + 1),
+                        },
+                    );
+                    tokio::time::sleep(Duration::from_millis(600 * attempt as u64)).await;
+                }
+            }
+        }
+        if !completed {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(last_error);
+        }
+
+        if tokio::fs::try_exists(&target).await.unwrap_or(false) {
+            tokio::fs::remove_file(&target)
+                .await
+                .map_err(|e| format!("替换本地同名文件失败：{e}"))?;
+        }
+        tokio::fs::rename(&part, &target)
+            .await
+            .map_err(|e| format!("保存本地文件 {} 失败：{e}", target.display()))?;
+        Ok(SkipMark::Done(done, target.to_string_lossy().to_string()))
+    }
+    .await;
+
+    fs_state.cancels.lock().unwrap().remove(&transfer_id);
+    match &result {
+        Ok(SkipMark::Done(done, path)) => emit(
+            &app,
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                name: name.clone(),
+                transferred: *done,
+                total: *done,
+                state: "done".into(),
+                message: path.clone(),
+            },
+        ),
+        Ok(SkipMark::Skipped) => emit(
+            &app,
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                name: name.clone(),
+                transferred: 0,
+                total: 0,
+                state: "skipped".into(),
+                message: "本地已存在，已跳过".into(),
+            },
+        ),
+        Err(e) => emit(
+            &app,
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                name: name.clone(),
+                transferred: 0,
+                total: 0,
+                state: if e.contains("已取消") { "cancelled" } else { "error" }.into(),
+                message: e.to_string(),
+            },
+        ),
+    }
+    match result {
+        Ok(SkipMark::Done(done, _)) => Ok(done),
+        Ok(SkipMark::Skipped) => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+/// 批量探测本地路径是否已存在，供前端在下载前一次性询问覆盖策略
+#[tauri::command]
+pub async fn local_exists(paths: Vec<String>) -> Result<Vec<bool>, String> {
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        out.push(tokio::fs::try_exists(&p).await.unwrap_or(false));
+    }
+    Ok(out)
+}
+
+enum SkipMark {
+    Done(u64, String),
+    Skipped,
+}
+
+/// 同名时找下一个可用名：`name (1).ext`、`name (2).ext` …
+fn free_local_path(path: &Path) -> PathBuf {
+    let parent = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for i in 1..1000 {
+        let cand = parent.join(format!("{stem} ({i}){ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    parent.join(format!("{stem} (copy){ext}"))
+}
+
+#[tauri::command]
+pub async fn sftp_read_text(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+) -> Result<TextFile, String> {
+    if let Some(reason) = edit_block_reason(&path) {
+        return Err(reason.to_string());
+    }
+    let sftp = sftp_for(&state, host_id).await?;
+    let meta = sftp
+        .metadata(path.as_str())
+        .await
+        .map_err(|e| format!("读取 {path} 失败：{e}"))?;
+    if meta.file_type().is_dir() {
+        return Err("目录不能在编辑器中打开".to_string());
+    }
+    if meta.size.unwrap_or(0) > MAX_EDIT_BYTES {
+        let _ = sftp.close().await;
+        return Err(format!(
+            "文件超过 {} MB，暂不支持在编辑器中打开",
+            MAX_EDIT_BYTES / 1024 / 1024
+        ));
+    }
+    let mut remote = sftp
+        .open(path.as_str())
+        .await
+        .map_err(|e| format!("打开远程文件失败：{e}"))?;
+    let mut bytes = Vec::new();
+    remote
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| format!("读取远程文件失败：{e}"))?;
+    let _ = sftp.close().await;
+    text_file_from_bytes(&path, bytes)
+}
+
+#[tauri::command]
+pub async fn sftp_write_text(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+    content: String,
+    eol: String,
+    bom: bool,
+) -> Result<u64, String> {
+    if let Some(reason) = edit_block_reason(&path) {
+        return Err(reason.to_string());
+    }
+    let bytes = text_to_bytes(&content, &eol, bom)?;
+    let sftp = sftp_for(&state, host_id).await?;
+    let mut remote = sftp
+        .create(path.as_str())
+        .await
+        .map_err(|e| format!("打开远程文件失败：{e}"))?;
+    remote
+        .write_all(&bytes)
+        .await
+        .map_err(|e| format!("写入远程文件失败：{e}"))?;
+    // 某些 SFTP 服务端在 flush/close 返回 Unknown/EOF，但写入已完成；真正的写错误在 write_all 已拦截。
+    let _ = remote.flush().await;
+    let _ = remote.close().await;
+    let _ = sftp.close().await;
+    Ok(bytes.len() as u64)
+}
+
+#[tauri::command]
+pub async fn sftp_upload(
+    app: AppHandle,
+    state: State<'_, SshState>,
+    fs_state: State<'_, FsState>,
+    host_id: i64,
+    local_path: String,
+    remote_path: String,
+    transfer_id: String,
+) -> Result<u64, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    fs_state
+        .cancels
+        .lock()
+        .unwrap()
+        .insert(transfer_id.clone(), cancel.clone());
+
+    let name = Path::new(&local_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| local_path.clone());
+
+    let result = async {
+        let meta = tokio::fs::metadata(&local_path)
+            .await
+            .map_err(|e| format!("读取本地文件失败：{e}"))?;
+        if meta.is_dir() {
+            return Err("暂不支持直接上传目录，请选择文件".to_string());
+        }
+        let total = meta.len();
+        let mut local = tokio::fs::File::open(&local_path)
+            .await
+            .map_err(|e| format!("打开本地文件失败：{e}"))?;
+        let sftp = sftp_for(&state, host_id).await?;
+        let mut remote = sftp
+            .create(remote_path.as_str())
+            .await
+            .map_err(|e| format!("创建远程文件失败：{e}"))?;
+
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut done: u64 = 0;
+        let mut last = Instant::now();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("已取消".to_string());
+            }
+            let n = local
+                .read(&mut buf)
+                .await
+                .map_err(|e| format!("读取本地数据失败：{e}"))?;
+            if n == 0 {
+                break;
+            }
+            remote
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| format!("写入远程文件失败：{e}"))?;
+            done += n as u64;
+            if last.elapsed() > Duration::from_millis(150) || done >= total {
+                emit(
+                    &app,
+                    TransferProgress {
+                        transfer_id: transfer_id.clone(),
+                        name: name.clone(),
+                        transferred: done,
+                        total,
+                        state: "running".into(),
+                        message: String::new(),
+                    },
+                );
+                last = Instant::now();
+            }
+        }
+        // 部分 SFTP 服务端在 flush/close 时返回 Unknown/EOF，但数据已落盘；写失败在 write_all 已拦截
+        let _ = remote.flush().await;
+        let _ = remote.close().await;
+        let _ = sftp.close().await;
+        Ok(done)
+    }
+    .await;
+
+    fs_state.cancels.lock().unwrap().remove(&transfer_id);
+    match &result {
+        Ok(done) => emit(
+            &app,
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                name: name.clone(),
+                transferred: *done,
+                total: *done,
+                state: "done".into(),
+                message: remote_path.clone(),
+            },
+        ),
+        Err(e) => emit(
+            &app,
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                name: name.clone(),
+                transferred: 0,
+                total: 0,
+                state: if e.contains("已取消") { "cancelled" } else { "error" }.into(),
+                message: e.to_string(),
+            },
+        ),
+    }
+    result
+}
+
+#[tauri::command]
+pub fn transfer_cancel(fs_state: State<'_, FsState>, transfer_id: String) {
+    if let Some(flag) = fs_state.cancels.lock().unwrap().get(&transfer_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+// ==================== 日志 ====================
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// 用 tail 读取文件尾部，避免整文件传输；返回 (内容, 实际路径)
+#[tauri::command]
+pub async fn log_tail(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+    lines: u32,
+) -> Result<String, String> {
+    let q = shell_quote(&path);
+    let lower = path.to_ascii_lowercase();
+    let line_count = lines.to_string();
+
+    // 压缩日志/归档：不要直接把二进制丢给 UTF-8 解码，否则会显示乱码。
+    // 单文件压缩流解压后取尾部；归档文件先列出内容，保证任何情况下都有可读预览。
+    let cmd = if lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".tar.bz2")
+        || lower.ends_with(".tbz")
+        || lower.ends_with(".tbz2")
+        || lower.ends_with(".tar.xz")
+        || lower.ends_with(".txz")
+        || lower.ends_with(".tar")
+    {
+        format!("tar -tf {q} | head -n {line_count}")
+    } else if lower.ends_with(".zip")
+        || lower.ends_with(".jar")
+        || lower.ends_with(".war")
+    {
+        format!("unzip -l {q} | head -n {line_count}")
+    } else if lower.ends_with(".7z") {
+        format!("7z l {q} | head -n {line_count}")
+    } else if lower.ends_with(".rar") {
+        format!("unrar l {q} | head -n {line_count}")
+    } else if lower.ends_with(".gz") {
+        format!("gzip -cd {q} | tail -n {line_count}")
+    } else if lower.ends_with(".bz2") {
+        format!("bzip2 -cd {q} | tail -n {line_count}")
+    } else if lower.ends_with(".xz") {
+        format!("xz -cd {q} | tail -n {line_count}")
+    } else if lower.ends_with(".zst") {
+        format!("zstd -dc {q} | tail -n {line_count}")
+    } else {
+        format!("tail -n {lines} -- {q} 2>/dev/null || tail -n {lines} {q}")
+    };
+
+    ssh::exec_command(&state, host_id, None, &cmd).await
+}
+
+/// 日志目录里带 .log 或常见日志名的文件列表（复用 sftp_list，前端过滤）
+#[tauri::command]
+pub async fn log_open_hint(state: State<'_, SshState>, host_id: i64) -> Result<Vec<String>, String> {
+    let cmd = "ls -1 /var/log 2>/dev/null | head -60";
+    let out = ssh::exec_command(&state, host_id, None, cmd).await?;
+    Ok(out
+        .lines()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect())
+}
+
+// ==================== 本地 ====================
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRoots {
+    pub home: String,
+    pub roots: Vec<String>,
+}
+
+#[tauri::command]
+pub fn local_roots() -> LocalRoots {
+    let home = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .to_string_lossy()
+        .to_string();
+    let mut roots = vec![home.clone()];
+    #[cfg(target_os = "windows")]
+    {
+        for c in b'A'..=b'Z' {
+            let p = format!("{}:\\", c as char);
+            if Path::new(&p).exists() {
+                roots.push(p);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        roots.push("/".to_string());
+    }
+    LocalRoots { home, roots }
+}
+
+fn local_entry(path: &Path) -> Option<FsEntry> {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let ft = md.file_type();
+    let perms = if ft.is_symlink() {
+        "l"
+    } else if ft.is_dir() {
+        "d"
+    } else {
+        "-"
+    }
+    .to_string();
+    Some(FsEntry {
+        name,
+        path: path.to_string_lossy().to_string(),
+        is_dir: ft.is_dir(),
+        is_symlink: ft.is_symlink(),
+        size: md.len(),
+        mtime: md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+        perms,
+    })
+}
+
+#[tauri::command]
+pub fn local_list(path: String) -> Result<Vec<FsEntry>, String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        return Err(format!("路径不存在：{path}"));
+    }
+    if !p.is_dir() {
+        return Err(format!("不是目录：{path}"));
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&p).map_err(|e| format!("读取目录失败：{e}"))? {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        if let Some(item) = local_entry(&entry.path()) {
+            out.push(item);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn local_dir_size(path: String) -> Result<u64, String> {
+    let p = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || -> Result<u64, String> {
+        if !p.exists() {
+            return Err(format!("路径不存在：{}", p.display()));
+        }
+        if !p.is_dir() {
+            return Err(format!("不是目录：{}", p.display()));
+        }
+        let mut total = 0u64;
+        let mut stack = vec![p];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).map_err(|e| format!("读取目录 {} 失败：{e}", dir.display()))? {
+                let entry = match entry {
+                    Ok(e) => e,
+                    Err(_) => continue,
+                };
+                let meta = match std::fs::symlink_metadata(entry.path()) {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+        Ok(total)
+    })
+    .await
+    .map_err(|e| format!("统计目录失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn local_read_text(path: String) -> Result<TextFile, String> {
+    if let Some(reason) = edit_block_reason(&path) {
+        return Err(reason.to_string());
+    }
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| format!("读取 {path} 失败：{e}"))?;
+    if meta.is_dir() {
+        return Err("目录不能在编辑器中打开".to_string());
+    }
+    if meta.len() > MAX_EDIT_BYTES {
+        return Err(format!(
+            "文件超过 {} MB，暂不支持在编辑器中打开",
+            MAX_EDIT_BYTES / 1024 / 1024
+        ));
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| format!("读取文件失败：{e}"))?;
+    text_file_from_bytes(&path, bytes)
+}
+
+#[tauri::command]
+pub async fn local_write_text(
+    path: String,
+    content: String,
+    eol: String,
+    bom: bool,
+) -> Result<u64, String> {
+    if let Some(reason) = edit_block_reason(&path) {
+        return Err(reason.to_string());
+    }
+    let bytes = text_to_bytes(&content, &eol, bom)?;
+    tokio::fs::write(&path, &bytes)
+        .await
+        .map_err(|e| format!("写入文件失败：{e}"))?;
+    Ok(bytes.len() as u64)
+}
+
+#[tauri::command]
+pub fn local_downloads_dir() -> String {
+    dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+        .unwrap_or_else(|| PathBuf::from("Downloads"))
+        .to_string_lossy()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn partial_file_stays_beside_target_and_is_unique_per_transfer() {
+        let target = std::env::temp_dir().join("downloads").join("a.log");
+        let first = partial_download_path(&target, "down-1");
+        let second = partial_download_path(&target, "down-2");
+        assert_eq!(first.parent(), target.parent());
+        assert_ne!(first, second);
+        assert!(first.file_name().unwrap().to_string_lossy().starts_with("a.log.down-1"));
+        assert!(first.to_string_lossy().ends_with(".sshtools-part"));
+    }
+
+    #[test]
+    fn only_remote_failures_are_retried() {
+        assert!(retryable_download_error("读取远程数据失败：request timed out"));
+        assert!(!retryable_download_error("写入本地文件失败：disk full"));
+        assert!(!retryable_download_error("已取消"));
+        assert!(!retryable_download_error("暂不支持直接下载目录"));
+    }
+
+    #[test]
+    fn renamed_download_is_a_file_not_a_nested_directory() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("sshtools-path-test-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("a.txt");
+        std::fs::write(&target, b"old").unwrap();
+        let renamed = free_local_path(&target);
+        assert_eq!(renamed.parent(), Some(dir.as_path()));
+        assert_eq!(renamed.file_name().unwrap().to_string_lossy(), "a (1).txt");
+        std::fs::write(&renamed, b"new").unwrap();
+        assert_eq!(free_local_path(&target).file_name().unwrap().to_string_lossy(), "a (2).txt");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

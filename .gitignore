@@ -1,0 +1,16 @@
+# Local build caches and dependencies
+_cache/
+desktop-tauri/node_modules/
+desktop-tauri/dist/
+desktop-tauri/src-tauri/target/
+desktop-tauri/.cargo/
+desktop-tauri/src-tauri/gen/
+
+# Older local artifacts kept outside the current release
+release/SSHTools-0.3.37.exe
+linux/SSHTools-0.3.37-amd64.deb
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+*.log
