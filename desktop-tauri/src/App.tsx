@@ -488,7 +488,11 @@ export default function App() {
       }
       if (mod && e.shiftKey && key === "l") {
         e.preventDefault();
-        window.dispatchEvent(new Event("sshtools:term-clear"));
+        window.dispatchEvent(
+          new CustomEvent("sshtools:term-clear", {
+            detail: { sessionId: activeSession },
+          })
+        );
         return;
       }
       if (e.altKey && !mod) {
@@ -1471,7 +1475,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.38</span>
+          <span className="sb-item sb-muted">v0.3.39</span>
         </footer>
       </section>
 
@@ -1788,18 +1792,30 @@ export default function App() {
                 <>
                   <div
                     className="ctx-item"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
+                      const sid = contextMenu.sessionId || activeSession;
                       setContextMenu(null);
-                      window.dispatchEvent(new Event("sshtools:term-copy"));
+                      window.dispatchEvent(
+                        new CustomEvent("sshtools:term-copy", {
+                          detail: { sessionId: sid },
+                        })
+                      );
                     }}
                   >
                     <span className="ctx-icon"><CtxIcon name="copy" /></span>复制<span className="ctx-key">Ctrl+Shift+C</span>
                   </div>
                   <div
                     className="ctx-item"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
+                      const sid = contextMenu.sessionId || activeSession;
                       setContextMenu(null);
-                      window.dispatchEvent(new Event("sshtools:term-paste"));
+                      window.dispatchEvent(
+                        new CustomEvent("sshtools:term-paste", {
+                          detail: { sessionId: sid },
+                        })
+                      );
                     }}
                   >
                     <span className="ctx-icon"><CtxIcon name="paste" /></span>粘贴<span className="ctx-key">Ctrl+Shift+V</span>
@@ -1850,9 +1866,15 @@ export default function App() {
               {contextMenu.kind === "terminal" && (
                 <div
                   className="ctx-item"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
+                    const sid = contextMenu.sessionId || activeSession;
                     setContextMenu(null);
-                    window.dispatchEvent(new Event("sshtools:term-clear"));
+                    window.dispatchEvent(
+                      new CustomEvent("sshtools:term-clear", {
+                        detail: { sessionId: sid },
+                      })
+                    );
                   }}
                 >
                   <span className="ctx-icon"><CtxIcon name="clear" /></span>清空<span className="ctx-key">Ctrl+Shift+L</span>
@@ -2082,7 +2104,7 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.38</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.39</div>
               </div>
             </div>
             <div className="about-body">
@@ -2171,7 +2193,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.38</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.39</p>
             </div>
           </div>
           <div className="start-actions">

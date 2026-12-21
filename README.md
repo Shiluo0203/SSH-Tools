@@ -4,20 +4,20 @@ SSH Tools 是一个基于 Tauri 2 + React + Rust 的桌面 SSH / SFTP / MQTT 工
 
 ## 当前版本
 
-- 版本：`0.3.38`
-- Windows：`release/SSHTools-0.3.38.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.38-amd64.deb`
+- 版本：`0.3.39`
+- Windows：`release/SSHTools-0.3.39.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.39-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.38.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.39.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.38-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.39-amd64.deb
 sudo apt-get install -f
 ```
 
@@ -30,7 +30,15 @@ sudo apt-get install -f
 - 端口转发
 - 内置文本编辑器与快捷命令
 
-## 0.3.38 修复
+## 更新记录
+
+### 0.3.39
+
+- 修复终端 `Ctrl+Shift+V` 一次粘贴两份的问题。
+- 修复鼠标选中复制或右键粘贴后终端丢失焦点、需要重新点击光标才能继续输入的问题。
+- 终端复制/粘贴/清空事件按会话隔离，避免多会话同时触发。
+
+### 0.3.38
 
 - 修复 Linux 下 SFTP 本地路径分隔符错误。
 - 所有删除类操作改为应用内确认框，Linux WebKitGTK 下取消/确认行为一致。

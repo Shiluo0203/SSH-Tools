@@ -282,36 +282,92 @@ export default function TerminalView({
         onFailed?.(String(e));
       });
 
+    // 防止 Ctrl+Shift+V 自定义粘贴后，WebView 仍触发原生 paste 事件导致粘贴两份
+    let suppressNativePaste = false;
+    let suppressNativePasteTimer = 0;
+    let pasteInFlight = false;
+    const blockNextNativePaste = () => {
+      suppressNativePaste = true;
+      window.clearTimeout(suppressNativePasteTimer);
+      suppressNativePasteTimer = window.setTimeout(() => {
+        suppressNativePaste = false;
+      }, 150);
+    };
+    const onNativePasteCapture = (ev: ClipboardEvent) => {
+      if (!suppressNativePaste) return;
+      suppressNativePaste = false;
+      window.clearTimeout(suppressNativePasteTimer);
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+    hostRef.current?.addEventListener("paste", onNativePasteCapture, true);
+
+    const pasteFromClipboard = () => {
+      if (pasteInFlight) return;
+      pasteInFlight = true;
+      // 右键菜单粘贴/快捷键粘贴后，确保焦点留在终端，后续输入无需再点一次光标
+      term.focus();
+      invoke<string>("clipboard_get")
+        .then((t) => {
+          if (typeof t === "string" && t.length > 0) {
+            term.focus();
+            term.paste(t);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          pasteInFlight = false;
+          term.focus();
+        });
+    };
+
     // Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Shift+L 交给应用层（xterm 默认会吞掉）
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown") return true;
       if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "c" && term.hasSelection()) {
+        ev.preventDefault();
         invoke("clipboard_set", { text: term.getSelection() }).catch(() => {});
+        term.focus();
         return false;
       }
       if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "v") {
-        invoke<string>("clipboard_get")
-          .then((t) => term.paste(t))
-          .catch(() => {});
+        ev.preventDefault();
+        blockNextNativePaste();
+        pasteFromClipboard();
         return false;
       }
       if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "l") {
+        ev.preventDefault();
         term.clear();
+        term.focus();
         return false;
       }
       return true;
     });
 
-    const onTermCopy = () => {
+    const onTermCopy = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
+      if (detail?.sessionId !== sessionId) return;
       const sel = term.getSelection();
-      if (sel) invoke("clipboard_set", { text: sel }).catch(() => {});
+      if (sel) {
+        invoke("clipboard_set", { text: sel })
+          .catch(() => {})
+          .finally(() => term.focus());
+      } else {
+        term.focus();
+      }
     };
-    const onTermPaste = () => {
-      invoke<string>("clipboard_get")
-        .then((t) => term.paste(t))
-        .catch(() => {});
+    const onTermPaste = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
+      if (detail?.sessionId !== sessionId) return;
+      pasteFromClipboard();
     };
-    const onTermClear = () => term.clear();
+    const onTermClear = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
+      if (detail?.sessionId !== sessionId) return;
+      term.clear();
+      term.focus();
+    };
     const onTermRun = (ev: Event) => {
       const detail = (ev as CustomEvent<{ sessionId: string; command: string }>).detail;
       if (!detail || detail.sessionId !== sessionId) return;
@@ -450,6 +506,8 @@ export default function TerminalView({
       window.removeEventListener("sshtools:term-paste", onTermPaste);
       window.removeEventListener("sshtools:term-clear", onTermClear);
       window.removeEventListener("sshtools:term-run", onTermRun);
+      hostRef.current?.removeEventListener("paste", onNativePasteCapture, true);
+      window.clearTimeout(suppressNativePasteTimer);
       hostRef.current?.removeEventListener("keydown", onAnyKey, true);
       hostRef.current?.removeEventListener("wheel", onWheel);
       if (zoomTimerRef.current) window.clearTimeout(zoomTimerRef.current);
