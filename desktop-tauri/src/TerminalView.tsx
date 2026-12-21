@@ -14,6 +14,7 @@ interface Props {
   hostName?: string;
   password?: string | null;
   active: boolean;
+  visible?: boolean;
   reconnectSignal?: number;
   onClosed: (sessionId: string) => void;
   onConnected?: () => void;
@@ -48,6 +49,7 @@ export default function TerminalView({
   hostName,
   password,
   active,
+  visible = true,
   reconnectSignal,
   onClosed,
   onConnected,
@@ -557,11 +559,23 @@ export default function TerminalView({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [active, closedInfo]);
 
-  // active 切回重新 fit
+  // 从其他页面/会话标签切回终端时自动聚焦，避免每次还要点一下终端
   useEffect(() => {
-    if (!active) return;
-    scheduleFit();
-  }, [active]);
+    if (!active || !visible) return;
+    const focusTerm = () => {
+      const term = termRef.current;
+      if (!term) return;
+      scheduleFit();
+      term.focus();
+    };
+    focusTerm();
+    const raf = requestAnimationFrame(focusTerm);
+    const timer = window.setTimeout(focusTerm, 80);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [active, visible]);
 
   return (
     <div className={"term-wrap" + (active ? "" : " hidden")}>

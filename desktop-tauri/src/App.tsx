@@ -1440,6 +1440,7 @@ export default function App() {
                 ) : (
                   <SessionView
                     session={s}
+                    visible={s.id === activeSession}
                     hosts={hosts}
                     onSwitchTab={(tab) => switchSessionTab(s.id, tab)}
                     onToast={showToast}
@@ -1475,7 +1476,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.39</span>
+          <span className="sb-item sb-muted">v0.3.40</span>
         </footer>
       </section>
 
@@ -2104,7 +2105,7 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.39</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.40</div>
               </div>
             </div>
             <div className="about-body">
@@ -2193,7 +2194,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.39</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.40</p>
             </div>
           </div>
           <div className="start-actions">
@@ -2486,6 +2487,7 @@ function _fmtUptime(sec?: number): string {
 
 function SessionView({
   session,
+  visible = true,
   hosts,
   onToast,
   onConnectResult,
@@ -2493,6 +2495,7 @@ function SessionView({
   onClosed,
 }: {
   session: Session;
+  visible?: boolean;
   hosts: Host[];
   reconnectSignal?: number;
   onClosed?: (hostId: number) => void;
@@ -2520,6 +2523,7 @@ function SessionView({
             hostName={host.name}
             password={session.password ?? null}
             active={session.activeTab === "终端"}
+            visible={visible}
             reconnectSignal={reconnectSignal}
             onClosed={() => onClosed?.(host.id)}
             onConnected={() => onConnectResult(host.id, true)}
