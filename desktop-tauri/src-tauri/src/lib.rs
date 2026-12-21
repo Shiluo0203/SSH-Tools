@@ -277,22 +277,40 @@ async fn tunnel_list(state: tauri::State<'_, tunnel::TunnelState>) -> Result<Vec
     Ok(tunnel::list(state.inner()).await)
 }
 
+struct ClipboardState(std::sync::Mutex<Option<arboard::Clipboard>>);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[tauri::command]
-fn clipboard_get() -> Result<String, String> {    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    cb.get_text().map_err(|e| e.to_string())
+fn clipboard_get(state: tauri::State<'_, ClipboardState>) -> Result<String, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    guard
+        .as_mut()
+        .expect("clipboard state initialized")
+        .get_text()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn clipboard_set(text: String) -> Result<(), String> {
-    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    cb.set_text(text).map_err(|e| e.to_string())
+fn clipboard_set(state: tauri::State<'_, ClipboardState>, text: String) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    guard
+        .as_mut()
+        .expect("clipboard state initialized")
+        .set_text(text)
+        .map_err(|e| e.to_string())
 }
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(ssh::SshState::default())
+        .manage(ClipboardState(std::sync::Mutex::new(None)))
         .manage(fs::FsState::default())
         .manage(mqtt::MqttState::default())
         .manage(tunnel::TunnelState::default())

@@ -65,6 +65,7 @@ export default function TerminalView({
   const [zoomHint, setZoomHint] = useState<string | null>(null);
   const initialFontSize = useRef(loadFontSize()).current;
   const zoomTimerRef = useRef<number | null>(null);
+  const selectionBeforeMenuRef = useRef("");
 
   const stamp = (d: Date) => {
     const p = (n: number) => String(n).padStart(2, "0");
@@ -301,6 +302,11 @@ export default function TerminalView({
       ev.stopPropagation();
     };
     hostRef.current?.addEventListener("paste", onNativePasteCapture, true);
+    // 右键菜单项点击会使 xterm 选区失焦/清空，打开菜单时先记下当时选中的文本
+    const saveSelectionForMenu = () => {
+      selectionBeforeMenuRef.current = term.getSelection();
+    };
+    hostRef.current?.addEventListener("contextmenu", saveSelectionForMenu, true);
 
     const pasteFromClipboard = () => {
       if (pasteInFlight) return;
@@ -348,8 +354,9 @@ export default function TerminalView({
     const onTermCopy = (ev: Event) => {
       const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
       if (detail?.sessionId !== sessionId) return;
-      const sel = term.getSelection();
+      const sel = term.getSelection() || selectionBeforeMenuRef.current;
       if (sel) {
+        selectionBeforeMenuRef.current = "";
         invoke("clipboard_set", { text: sel })
           .catch(() => {})
           .finally(() => term.focus());
@@ -507,6 +514,7 @@ export default function TerminalView({
       window.removeEventListener("sshtools:term-clear", onTermClear);
       window.removeEventListener("sshtools:term-run", onTermRun);
       hostRef.current?.removeEventListener("paste", onNativePasteCapture, true);
+      hostRef.current?.removeEventListener("contextmenu", saveSelectionForMenu, true);
       window.clearTimeout(suppressNativePasteTimer);
       hostRef.current?.removeEventListener("keydown", onAnyKey, true);
       hostRef.current?.removeEventListener("wheel", onWheel);
