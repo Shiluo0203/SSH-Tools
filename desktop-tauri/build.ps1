@@ -24,7 +24,7 @@ $env:INCLUDE = "$vc\include;$sdk\um;$sdk\ucrt;$sdk\shared;$sdk\winrt"
 $env:LIB = "$vc\lib\x64;$sdkRoot\Lib\$sdkName\um\x64;$sdkRoot\Lib\$sdkName\ucrt\x64"
 
 # Rust 工具链 / 缓存全部走 D 盘（用户环境变量已设，这里在进程内兜底）
-$cacheRoot = "D:\Work\BDCA2431\Tools\ssh-Tools\_cache"
+$cacheRoot = Join-Path (Split-Path $PSScriptRoot -Parent) "_cache"
 $env:CARGO_HOME  = "$cacheRoot\.cargo"
 $env:RUSTUP_HOME = "$cacheRoot\.rustup"
 

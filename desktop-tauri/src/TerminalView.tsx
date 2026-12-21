@@ -19,6 +19,7 @@ interface Props {
   onClosed: (sessionId: string) => void;
   onConnected?: () => void;
   onFailed?: (message: string) => void;
+  onToast?: (text: string, ok?: boolean) => void;
 }
 
 function b64ToBytes(b64: string): Uint8Array {
@@ -54,6 +55,7 @@ export default function TerminalView({
   onClosed,
   onConnected,
   onFailed,
+  onToast,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -320,9 +322,12 @@ export default function TerminalView({
           if (typeof t === "string" && t.length > 0) {
             term.focus();
             term.paste(t);
+            onToast?.("已粘贴");
+          } else {
+            onToast?.("剪贴板为空", false);
           }
         })
-        .catch(() => {})
+        .catch(() => onToast?.("粘贴失败", false))
         .finally(() => {
           pasteInFlight = false;
           term.focus();
@@ -334,7 +339,9 @@ export default function TerminalView({
       if (ev.type !== "keydown") return true;
       if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "c" && term.hasSelection()) {
         ev.preventDefault();
-        invoke("clipboard_set", { text: term.getSelection() }).catch(() => {});
+        invoke("clipboard_set", { text: term.getSelection() })
+          .then(() => onToast?.("已复制"))
+          .catch(() => onToast?.("复制失败", false));
         term.focus();
         return false;
       }
@@ -360,9 +367,11 @@ export default function TerminalView({
       if (sel) {
         selectionBeforeMenuRef.current = "";
         invoke("clipboard_set", { text: sel })
-          .catch(() => {})
+          .then(() => onToast?.("已复制"))
+          .catch(() => onToast?.("复制失败", false))
           .finally(() => term.focus());
       } else {
+        onToast?.("没有选中内容", false);
         term.focus();
       }
     };

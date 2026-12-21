@@ -4,20 +4,20 @@ SSH Tools 是一个基于 Tauri 2 + React + Rust 的桌面 SSH / SFTP / MQTT 工
 
 ## 当前版本
 
-- 版本：`0.3.40`
-- Windows：`release/SSHTools-0.3.40.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.40-amd64.deb`
+- 版本：`0.3.41`
+- Windows：`release/SSHTools-0.3.41.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.41-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.40.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.41.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.40-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.41-amd64.deb
 sudo apt-get install -f
 ```
 
@@ -31,6 +31,10 @@ sudo apt-get install -f
 - 内置文本编辑器与快捷命令
 
 ## 更新记录
+
+### 0.3.41
+
+- 恢复终端复制、粘贴成功后的提示弹窗；剪贴板为空、无选中内容或操作失败时给出失败提示。
 
 ### 0.3.40
 
