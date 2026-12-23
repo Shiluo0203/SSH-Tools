@@ -65,6 +65,10 @@ export default function TerminalView({
   const reconnectRef = useRef<(() => void) | null>(null);
   const lastReconnectRef = useRef(reconnectSignal ?? 0);
   const [closedInfo, setClosedInfo] = useState<{ reason: string; at: Date } | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const termActiveRef = useRef(active);
+  termActiveRef.current = active;
   const [reconnecting, setReconnecting] = useState(false);
   const [zoomHint, setZoomHint] = useState<string | null>(null);
   const initialFontSize = useRef(loadFontSize()).current;
@@ -408,6 +412,8 @@ export default function TerminalView({
     window.addEventListener("sshtools:term-run", onTermRun);
 
     const startReconnect = () => {
+      // 只有当前可见的终端标签允许主动重连，隐藏会话不能跟着被一起重连
+      if (!visibleRef.current || !termActiveRef.current) return;
       if (connected || connecting || disposed) return;
       setReconnecting(true);
       setClosedInfo(null);
@@ -553,9 +559,9 @@ export default function TerminalView({
     connectRef.current?.();
   }, [reconnectSignal]);
 
-  // 断线后整页任意按键都能重连（正在输入其他表单时除外）
+  // 断线后整页任意按键都能重连（仅当前可见终端；隐藏会话不得一起吃按键重连）
   useEffect(() => {
-    if (!active || !closedInfo) return;
+    if (!active || !visible || !closedInfo) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
       const target = ev.target as HTMLElement | null;
@@ -566,7 +572,7 @@ export default function TerminalView({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [active, closedInfo]);
+  }, [active, visible, closedInfo]);
 
   // 从其他页面/会话标签切回终端时自动聚焦，避免每次还要点一下终端
   useEffect(() => {
