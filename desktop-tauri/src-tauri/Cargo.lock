@@ -4446,7 +4446,7 @@ dependencies = [
 
 [[package]]
 name = "sshtools"
-version = "0.3.41"
+version = "0.3.42"
 dependencies = [
  "aes 0.8.4",
  "arboard",

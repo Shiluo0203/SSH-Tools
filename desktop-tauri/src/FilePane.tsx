@@ -4,6 +4,7 @@ import { FsEntry, formatSize, formatTime, isLogLikePath, parentLocal, parentRemo
 import PathBookmarks from "./PathBookmarks";
 import CtxIcon from "./CtxIcon";
 import ConfirmDialog from "./ConfirmDialog";
+import InputDialog from "./InputDialog";
 
 const IcFolder = ({ open }: { open?: boolean }) => (
   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -105,6 +106,11 @@ export default function FilePane({
   const [pathInput, setPathInput] = useState(path);
   const [dirSizes, setDirSizes] = useState<Record<string, number | "loading" | null>>({});
   const [pendingDelete, setPendingDelete] = useState<FsEntry | null>(null);
+  const [pendingInput, setPendingInput] = useState<
+    | { kind: "mkdir" }
+    | { kind: "rename"; target: FsEntry }
+    | null
+  >(null);
   const reqRef = useRef(0);
 
   useEffect(() => setPathInput(path), [path]);
@@ -219,9 +225,17 @@ export default function FilePane({
     onSelection([entry]);
   };
 
-  const doMkdir = async () => {
-    const name = window.prompt("新建文件夹名称？");
-    if (!name) return;
+  const doMkdir = () => {
+    setPendingInput({ kind: "mkdir" });
+  };
+
+  const doRename = () => {
+    const target = entries.find((x) => selected.has(x.path));
+    if (!target) return onToast("先选择一个文件或文件夹", false);
+    setPendingInput({ kind: "rename", target });
+  };
+
+  const submitMkdir = async (name: string) => {
     try {
       await invoke("sftp_mkdir", {
         hostId,
@@ -229,16 +243,15 @@ export default function FilePane({
       });
       onToast(`已创建 ${name}`);
       await load(path);
+      return true;
     } catch (e: any) {
       onToast(`创建失败：${e}`, false);
+      return false;
     }
   };
 
-  const doRename = async () => {
-    const target = entries.find((x) => selected.has(x.path));
-    if (!target) return onToast("先选择一个文件或文件夹", false);
-    const name = window.prompt("新名称？", target.name);
-    if (!name || name === target.name) return;
+  const submitRename = async (target: FsEntry, name: string) => {
+    if (name === target.name) return true;
     const dir = path.endsWith("/") ? path : path + "/";
     try {
       await invoke("sftp_rename", {
@@ -248,8 +261,10 @@ export default function FilePane({
       });
       onToast("已重命名");
       await load(path);
+      return true;
     } catch (e: any) {
       onToast(`重命名失败：${e}`, false);
+      return false;
     }
   };
 
@@ -405,6 +420,20 @@ export default function FilePane({
         danger
         onCancel={() => setPendingDelete(null)}
         onConfirm={confirmDelete}
+      />
+    )}
+    {pendingInput && (
+      <InputDialog
+        title={pendingInput.kind === "mkdir" ? "新建文件夹" : "重命名"}
+        label={pendingInput.kind === "mkdir" ? "文件夹名称" : "新名称"}
+        initialValue={pendingInput.kind === "rename" ? pendingInput.target.name : ""}
+        confirmLabel={pendingInput.kind === "mkdir" ? "创建" : "保存"}
+        onCancel={() => setPendingInput(null)}
+        onSubmit={(name) =>
+          pendingInput.kind === "mkdir"
+            ? submitMkdir(name)
+            : submitRename(pendingInput.target, name)
+        }
       />
     )}
     </>

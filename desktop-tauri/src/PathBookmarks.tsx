@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import InputDialog from "./InputDialog";
 
 export interface PathBookmark {
   id: string;
@@ -37,6 +38,7 @@ export default function PathBookmarks({
 }) {
   const storeKey = `sshtools.pathBookmarks.${mode}.v1`;
   const [open, setOpen] = useState(false);
+  const [nameDialogOpen, setNameDialogOpen] = useState(false);
   const [items, setItems] = useState<PathBookmark[]>(() => {
     try {
       const raw = localStorage.getItem(storeKey);
@@ -110,16 +112,24 @@ export default function PathBookmarks({
       onToast("当前目录已在书签里");
       return;
     }
-    const name = window.prompt("书签名称", leaf(path));
-    if (!name?.trim()) return;
+    setOpen(false);
+    setNameDialogOpen(true);
+  }
+
+  function saveBookmark(rawName: string) {
+    const name = rawName.trim();
+    const path = currentPath.trim();
+    if (!name || !path) return false;
     setItems((prev) => [
-      { id: `pb-${Date.now().toString(36)}`, name: name.trim(), path },
+      { id: `pb-${Date.now().toString(36)}`, name, path },
       ...prev,
     ]);
     onToast("已收藏当前目录");
+    return true;
   }
 
   return (
+    <>
     <span className="path-bookmarks">
       <button
         ref={btnRef}
@@ -175,5 +185,16 @@ export default function PathBookmarks({
         </div>
       )}
     </span>
+    {nameDialogOpen && (
+      <InputDialog
+        title="收藏当前目录"
+        label="书签名称"
+        initialValue={leaf(currentPath)}
+        confirmLabel="收藏"
+        onCancel={() => setNameDialogOpen(false)}
+        onSubmit={saveBookmark}
+      />
+    )}
+    </>
   );
 }

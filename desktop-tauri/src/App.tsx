@@ -12,6 +12,7 @@ import QuickCommands from "./QuickCommands";
 import TunnelDialog from "./TunnelDialog";
 import TooltipLayer from "./TooltipLayer";
 import ConfirmDialog from "./ConfirmDialog";
+import InputDialog from "./InputDialog";
 import { cleanConnectError } from "./connectError";
 import type { AuditRow, Host, Group, MqttBroker, Session } from "./types";
 
@@ -281,7 +282,7 @@ export default function App() {
   const [auditLoading, setAuditLoading] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
     x: number; y: number;
-    kind: "host" | "group" | "broker" | "tab" | "tool" | "terminal" | "blank" | "input";
+    kind: "host" | "group" | "broker" | "tree" | "tab" | "tool" | "terminal" | "blank" | "input";
     hostId?: number;
     groupId?: number;
     brokerId?: number;
@@ -294,6 +295,14 @@ export default function App() {
     message: string;
     confirmLabel: string;
     onConfirm: () => void | Promise<void>;
+  } | null>(null);
+  const [inputDialog, setInputDialog] = useState<{
+    title: string;
+    label?: string;
+    initialValue?: string;
+    placeholder?: string;
+    confirmLabel?: string;
+    onSubmit: (value: string) => boolean | Promise<boolean>;
   } | null>(null);
   const toastTimer = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -755,16 +764,50 @@ export default function App() {
     );
   }
 
-  async function createGroupPrompt() {
-    const name = window.prompt("新分组名称？");
-    if (!name) return;
-    try {
-      await invoke<number>("create_group", { name });
-      showToast(`已创建分组「${name}」`);
-      await reload();
-    } catch (e: any) {
-      showToast(`创建失败：${e}`, false);
-    }
+  function createGroupPrompt() {
+    setContextMenu(null);
+    setInputDialog({
+      title: "新建分组",
+      label: "分组名称",
+      placeholder: "例如：生产环境",
+      confirmLabel: "创建",
+      onSubmit: async (name) => {
+        try {
+          const id = await invoke<number>("create_group", { name });
+          if (typeof id === "number" && id > 0) {
+            setExpandedGroups((prev) => new Set(prev).add(id));
+          }
+          showToast(`已创建分组「${name}」`);
+          await reload();
+          return true;
+        } catch (e: any) {
+          showToast(`创建失败：${e}`, false);
+          return false;
+        }
+      },
+    });
+  }
+
+  function renameGroupPrompt(id: number) {
+    const g = groups.find((x) => x.id === id);
+    if (!g) return;
+    setInputDialog({
+      title: "重命名分组",
+      label: "分组名称",
+      initialValue: g.name,
+      confirmLabel: "保存",
+      onSubmit: async (name) => {
+        try {
+          await invoke("rename_group", { id, name });
+          showToast(`已重命名为「${name}」`);
+          await reload();
+          return true;
+        } catch (e: any) {
+          showToast(`重命名失败：${e}`, false);
+          return false;
+        }
+      },
+    });
   }
 
   // --- 右键菜单关闭监听 ---
@@ -863,6 +906,19 @@ export default function App() {
       y: Math.min(e.clientY, window.innerHeight - 360),
       kind,
       ...opt,
+    });
+  }
+
+  /** 左侧资源树空白区域右键菜单 */
+  function openTreeBlankContextMenu(e: React.MouseEvent) {
+    const el = e.target as HTMLElement;
+    if (el.closest(".tree-host, .tree-group-head, .tree-search, input, textarea, button")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: Math.min(e.clientX, window.innerWidth - 240),
+      y: Math.min(e.clientY, window.innerHeight - 260),
+      kind: "tree",
     });
   }
 
@@ -1105,7 +1161,10 @@ export default function App() {
   return (
     <div className="app" style={{ gridTemplateColumns: layoutColumns }} onContextMenu={openAppContextMenu}>
       {/* ===== 左：资源树（HexHub 组织方式 + Edge 的克制视觉）===== */}
-      <aside className={"host-tree" + (treeCollapsed ? " collapsed" : "")}>
+      <aside
+        className={"host-tree" + (treeCollapsed ? " collapsed" : "")}
+        onContextMenu={openTreeBlankContextMenu}
+      >
         <div className="tree-head">
           <span className="brand-mark"><BrandLogo size={28} /></span>
           {!treeCollapsed && (
@@ -1155,7 +1214,8 @@ export default function App() {
             <div className="tree-scroll">
               {groups.map((g) => {
                 const kids = (grouped.byGroup.get(g.id) ?? []).filter((h) => visibleHostIds.has(h.id));
-                if (kids.length === 0) return null;
+                // 搜索时只展示有匹配主机的分组；平时空分组也要显示，否则新建后看不到
+                if (searchMode && kids.length === 0) return null;
                 const open = searchMode || expandedGroups.has(g.id);
                 return (
                   <div key={"g-" + g.id} className="tree-group">
@@ -1193,7 +1253,7 @@ export default function App() {
               )}
 
               <div className="tree-group">
-                <div className="tree-group-head">
+                <div className="tree-group-head" onContextMenu={(e) => openContextMenu(e, "group", { groupId: -2 })}>
                   <button className="tree-caret" onClick={() => toggleGroupOpen(-2)}>
                     <IcChevron open={searchMode || expandedGroups.has(-2)} />
                   </button>
@@ -1476,7 +1536,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.41</span>
+          <span className="sb-item sb-muted">v0.3.42</span>
         </footer>
       </section>
 
@@ -1695,44 +1755,125 @@ export default function App() {
               </div>
             </>
           )}
-          {contextMenu.kind === "group" && (
+          {contextMenu.kind === "tree" && (
             <>
               <div
                 className="ctx-item"
                 onClick={() => {
                   setContextMenu(null);
-                  if (contextMenu.groupId) openNewHostDialog(contextMenu.groupId);
+                  openNewHostDialog();
                 }}
               >
                 <span className="ctx-icon"><CtxIcon name="plus" /></span>新建主机
               </div>
               <div
                 className="ctx-item"
-                onClick={async () => {
-                  const name = window.prompt("重命名分组？");
-                  if (name && contextMenu.groupId) {
-                    try {
-                      await invoke("rename_group", { id: contextMenu.groupId, name });
-                      await reload();
-                    } catch (e: any) {
-                      showToast(`重命名失败：${e}`, false);
-                    }
-                  }
+                onClick={() => {
                   setContextMenu(null);
+                  createGroupPrompt();
                 }}
               >
-                <span className="ctx-icon"><CtxIcon name="edit" /></span>重命名
+                <span className="ctx-icon"><CtxIcon name="folder-plus" /></span>新建分组
+              </div>
+              <div
+                className="ctx-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  setEditingBroker(null);
+                  setBrokerDialogOpen(true);
+                }}
+              >
+                <span className="ctx-icon"><CtxIcon name="mqtt" /></span>新建 Broker
               </div>
               <div className="ctx-sep" />
               <div
-                className="ctx-item danger"
+                className="ctx-item"
                 onClick={() => {
                   setContextMenu(null);
-                  if (contextMenu.groupId) deleteGroupConfirm(contextMenu.groupId);
+                  void reload();
                 }}
               >
-                <span className="ctx-icon"><CtxIcon name="trash" /></span>删除
+                <span className="ctx-icon"><CtxIcon name="refresh" /></span>刷新
               </div>
+            </>
+          )}
+          {contextMenu.kind === "group" && contextMenu.groupId === -2 && (
+            <div
+              className="ctx-item"
+              onClick={() => {
+                setContextMenu(null);
+                setEditingBroker(null);
+                setBrokerDialogOpen(true);
+              }}
+            >
+              <span className="ctx-icon"><CtxIcon name="mqtt" /></span>新建 Broker
+            </div>
+          )}
+          {contextMenu.kind === "group" && contextMenu.groupId !== -2 && (
+            <>
+              {contextMenu.groupId === -1 ? (
+                <>
+                  <div
+                    className="ctx-item"
+                    onClick={() => {
+                      setContextMenu(null);
+                      openNewHostDialog();
+                    }}
+                  >
+                    <span className="ctx-icon"><CtxIcon name="plus" /></span>新建主机
+                  </div>
+                  <div
+                    className="ctx-item"
+                    onClick={() => {
+                      setContextMenu(null);
+                      createGroupPrompt();
+                    }}
+                  >
+                    <span className="ctx-icon"><CtxIcon name="folder-plus" /></span>新建分组
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div
+                    className="ctx-item"
+                    onClick={() => {
+                      setContextMenu(null);
+                      if (contextMenu.groupId && contextMenu.groupId > 0) openNewHostDialog(contextMenu.groupId);
+                    }}
+                  >
+                    <span className="ctx-icon"><CtxIcon name="plus" /></span>新建主机
+                  </div>
+                  <div
+                    className="ctx-item"
+                    onClick={() => {
+                      setContextMenu(null);
+                      createGroupPrompt();
+                    }}
+                  >
+                    <span className="ctx-icon"><CtxIcon name="folder-plus" /></span>新建分组
+                  </div>
+                  <div
+                    className="ctx-item"
+                    onClick={() => {
+                      const gid = contextMenu.groupId;
+                      setContextMenu(null);
+                      if (gid && gid > 0) renameGroupPrompt(gid);
+                    }}
+                  >
+                    <span className="ctx-icon"><CtxIcon name="edit" /></span>重命名
+                  </div>
+                  <div className="ctx-sep" />
+                  <div
+                    className="ctx-item danger"
+                    onClick={() => {
+                      setContextMenu(null);
+                      if (contextMenu.groupId && contextMenu.groupId > 0) deleteGroupConfirm(contextMenu.groupId);
+                    }}
+                  >
+                    <span className="ctx-icon"><CtxIcon name="trash" /></span>删除
+                  </div>
+                </>
+              )}
             </>
           )}
           {contextMenu.kind === "broker" && (
@@ -2105,7 +2246,7 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.41</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.42</div>
               </div>
             </div>
             <div className="about-body">
@@ -2146,6 +2287,18 @@ export default function App() {
             setConfirmDialog(null);
             void run();
           }}
+        />
+      )}
+
+      {inputDialog && (
+        <InputDialog
+          title={inputDialog.title}
+          label={inputDialog.label}
+          initialValue={inputDialog.initialValue}
+          placeholder={inputDialog.placeholder}
+          confirmLabel={inputDialog.confirmLabel}
+          onCancel={() => setInputDialog(null)}
+          onSubmit={inputDialog.onSubmit}
         />
       )}
 
@@ -2194,7 +2347,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.41</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.42</p>
             </div>
           </div>
           <div className="start-actions">

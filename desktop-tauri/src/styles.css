@@ -3237,6 +3237,20 @@ body {
 
 /* 同名文件冲突询问 */
 .cf-dlg { width: 430px; }
+.input-dlg { width: 390px; }
+.input-dlg-field { display: flex; flex-direction: column; gap: 7px; font-size: 13px; color: #596168; }
+.input-dlg-field input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-input);
+  border-radius: 6px;
+  font-size: 13px;
+  font-family: inherit;
+  background: #fff;
+  color: #1f2933;
+  outline: none;
+}
+.input-dlg-field input:focus { border-color: #0f7c6e; box-shadow: 0 0 0 2px rgba(37,99,235,0.15); }
 .cf-body { padding: 14px 18px 10px; display: flex; flex-direction: column; gap: 8px; }
 .cf-count { font-size: 12.5px; color: #3a444d; }
 .cf-count b { color: #b4401f; }
