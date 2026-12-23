@@ -1536,7 +1536,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.42</span>
+          <span className="sb-item sb-muted">v0.3.43</span>
         </footer>
       </section>
 
@@ -2246,7 +2246,7 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.42</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.43</div>
               </div>
             </div>
             <div className="about-body">
@@ -2347,7 +2347,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.42</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.43</p>
             </div>
           </div>
           <div className="start-actions">

@@ -2965,9 +2965,9 @@ body {
   border-radius: 7px;
 }
 .tree-group-head:hover { background: var(--surface-muted); }
-.tree-caret { border: 0; background: none; padding: 0; display: grid; place-items: center; color: var(--faint); cursor: pointer; }
+.tree-caret { border: 0; background: none; padding: 0; display: grid; place-items: center; color: var(--accent); cursor: pointer; }
 .tree-group-name {
-  font-size: 11px; font-weight: 600; color: var(--muted);
+  font-size: 11px; font-weight: 600; color: var(--accent);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .tree-group-count { font-family: var(--mono); font-size: 10px; color: var(--faint); }
