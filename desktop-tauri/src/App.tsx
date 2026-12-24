@@ -1785,7 +1785,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.47</span>
+          <span className="sb-item sb-muted">v0.3.48</span>
         </footer>
       </section>
 
@@ -2537,7 +2537,7 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.47</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.48</div>
               </div>
             </div>
             <div className="about-body">
@@ -2720,7 +2720,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.47</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.48</p>
             </div>
           </div>
           <div className="start-actions">
@@ -2732,15 +2732,19 @@ function StartPage({
         <div className="start-about">
           <div className="start-about-row">
             <span>能力</span>
-            <span>SSH 终端 · 语义高亮 · 多级跳板 · SFTP 文件 · 内置编辑器 · 压缩日志预览 · 3D 点云预览 · 机内板卡模板 · MQTT 调试</span>
+            <span className="start-about-tags">
+              {["SSH 终端", "语义高亮", "多级跳板", "SFTP 文件", "内置编辑器", "压缩日志预览", "3D 点云预览", "机内板卡模板", "MQTT 调试"].map((item, i) => (
+                <span className="start-about-tag" key={item}>{item}{i < 8 ? " ·" : ""}</span>
+              ))}
+            </span>
           </div>
           <div className="start-about-row">
             <span>技术栈</span>
-            <span>Rust（russh / russh-sftp / rumqttc）+ React + xterm.js + CodeMirror 6</span>
+            <span className="start-about-line">Rust（russh / russh-sftp / rumqttc）+ React + xterm.js + CodeMirror 6</span>
           </div>
           <div className="start-about-row">
             <span>本地数据</span>
-            <span>主机、分组、Broker、目录书签与审计记录保存在本机 SQLite</span>
+            <span className="start-about-line">主机、分组、Broker、目录书签与审计记录保存在本机 SQLite</span>
           </div>
         </div>
         <div className="start-hints">
