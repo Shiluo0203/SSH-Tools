@@ -6,20 +6,20 @@ SSH Tools 是一个基于 **Tauri 2 + React + Rust** 的桌面 SSH / SFTP / MQTT
 
 ## 当前版本
 
-- 版本：`0.3.51`
-- Windows：`release/SSHTools-0.3.51.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.51-amd64.deb`
+- 版本：`0.3.52`
+- Windows：`release/SSHTools-0.3.52.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.52-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.51.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.52.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.51-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.52-amd64.deb
 sudo apt-get install -f
 ```
 
@@ -42,6 +42,7 @@ sudo apt-get install -f
 
 - 3D 点云预览支持 `.pcd` / `.ply` / `.xyz` / `.xyzi` / `.pts`，兼容 PCD `ascii`、`binary` 和 `binary_compressed`（LZF 解压）。
 - 点云支持最高 512 MB 的大文件分块加载与进度提示，支持旋转/平移/缩放、高度/强度/RGB/单色着色切换以及点选两点测距。
+- 远程二进制 PCD 大文件支持远端等步长采样：只读取文件头，由独立文件连接上的固定采样脚本按渲染步长返回采样点，避免整文件传输拖高设备延迟；关闭/切换预览时自动取消在途读取，远端无 `python3` 时自动回退完整读取。
 - 内置 MQTT Broker 管理、发布/订阅消息查看和连接测试，方便机器人/设备联调。
 - 机内板卡模板可预置整机板卡拓扑，一键生成子板卡主机并自动挂接跳板机链。
 
@@ -60,6 +61,12 @@ sudo apt-get install -f
 - 远程配置文件编辑和压缩日志分析
 
 ## 更新记录
+
+### 0.3.52（2026-12-24）
+
+- 大幅降低查看远程大点云时的设备延迟与加载耗时：远程二进制 PCD 大文件只读取文件头，由独立文件连接上的固定采样脚本按与渲染一致的步长等步长采样回传（70 MB 点云仅回传 287,500 点 / 约 4.6 MB，视觉与原全量抽样一致），避免整文件传输占用设备 CPU 与带宽；远端无 `python3` 或采样失败时自动回退完整读取。
+- 点云加载支持取消：关闭预览面板或切换文件时自动中止在途读取与远端采样，不残留后台进程或请求；加载提示显示“正在远端采样读取 N 点”。
+- 验收（模拟 30 ms RTT）：70 MB 点云加载渲染从约 6 s 缩短到约 0.6 s，回传流量从约 70 MB 降至约 4.6 MB，延迟标签约 63–64 ms（连接基线 51 ms），高延迟窗口由约 6 s 缩短到约 0.6 s；采样期间终端输入即时响应；跳板机链 SFTP/点云、`binary_compressed` 点云和远程图片预览回归正常。
 
 ### 0.3.51（2026-12-24）
 

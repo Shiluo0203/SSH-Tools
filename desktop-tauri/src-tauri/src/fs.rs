@@ -36,6 +36,7 @@ pub struct FsEntry {
 const MAX_EDIT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CLOUD_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CLOUD_CHUNK: u32 = 16 * 1024 * 1024;
+const MAX_CLOUD_SAMPLE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +77,42 @@ pub struct TextFile {
 #[derive(Default, Clone)]
 pub struct FsState {
     cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+}
+
+fn cloud_cancel_flag(
+    fs_state: &FsState,
+    cancel_id: &Option<String>,
+) -> Result<Option<Arc<AtomicBool>>, String> {
+    match cancel_id {
+        None => Ok(None),
+        Some(id) => {
+            let map = fs_state.cancels.lock().unwrap();
+            match map.get(id) {
+                Some(flag) => {
+                    if flag.load(Ordering::Relaxed) {
+                        Err("__cancelled__".into())
+                    } else {
+                        Ok(Some(flag.clone()))
+                    }
+                }
+                None => Err("__cancelled__".into()),
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn cloud_cancel_start(fs_state: State<'_, FsState>, cancel_id: String) {
+    fs_state
+        .cancels
+        .lock()
+        .unwrap()
+        .insert(cancel_id, Arc::new(AtomicBool::new(false)));
+}
+
+#[tauri::command]
+pub fn cloud_cancel_end(fs_state: State<'_, FsState>, cancel_id: String) {
+    fs_state.cancels.lock().unwrap().remove(&cancel_id);
 }
 
 #[derive(Clone, Serialize)]
@@ -780,9 +817,13 @@ async fn sftp_read_chunk_inner(
     path: &str,
     offset: u64,
     len: u32,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(u64, Vec<u8>), String> {
     if len == 0 || len > MAX_CLOUD_CHUNK {
         return Err(format!("无效的分块大小：{len}"));
+    }
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err("__cancelled__".into());
     }
     let sftp = sftp_for_reads(state, host_id, SFTP_READS_PREVIEW).await?;
     let meta = sftp
@@ -814,6 +855,10 @@ async fn sftp_read_chunk_inner(
     let mut bytes = Vec::with_capacity(want);
     let mut buf = [0u8; 64 * 1024];
     while bytes.len() < want {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            let _ = sftp.close().await;
+            return Err("__cancelled__".into());
+        }
         let take = (want - bytes.len()).min(buf.len());
         let n = remote
             .read(&mut buf[..take])
@@ -837,7 +882,8 @@ pub async fn sftp_read_chunk(
     offset: u64,
     len: u32,
 ) -> Result<FileChunk, String> {
-    let (total_size, bytes) = sftp_read_chunk_inner(&state, host_id, &path, offset, len).await?;
+    let (total_size, bytes) =
+        sftp_read_chunk_inner(&state, host_id, &path, offset, len, None).await?;
     let read = bytes.len();
     let data_b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(FileChunk {
@@ -849,14 +895,130 @@ pub async fn sftp_read_chunk(
 
 #[tauri::command]
 pub async fn sftp_read_chunk_raw(
+    fs_state: State<'_, FsState>,
     state: State<'_, SshState>,
     host_id: i64,
     path: String,
     offset: u64,
     len: u32,
+    cancel_id: Option<String>,
 ) -> Result<tauri::ipc::Response, String> {
-    let (total_size, bytes) = sftp_read_chunk_inner(&state, host_id, &path, offset, len).await?;
+    let cancel = cloud_cancel_flag(&fs_state, &cancel_id)?;
+    let (total_size, bytes) = sftp_read_chunk_inner(
+        &state,
+        host_id,
+        &path,
+        offset,
+        len,
+        cancel.as_deref(),
+    )
+    .await?;
     Ok(cloud_chunk_response(total_size, bytes))
+}
+
+/// 远端二进制 PCD 等步长均匀采样：在独立文件连接上执行固定 Python 采样脚本，
+/// 仅回传采样后的原始记录（74MB → 约 4.6MB），避免整文件传输拖高设备延迟；
+/// 远端无 python3 时由前端自动回退到完整读取。
+#[tauri::command]
+pub async fn sftp_sample_pcd_raw(
+    fs_state: State<'_, FsState>,
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+    data_offset: u64,
+    record_size: u32,
+    max_points: u64,
+    stride: u32,
+    cancel_id: Option<String>,
+) -> Result<tauri::ipc::Response, String> {
+    if record_size == 0 || record_size > 4096 {
+        return Err(format!("无效的点云记录长度：{record_size}"));
+    }
+    if max_points == 0 || stride == 0 {
+        return Err("无效的采样参数".into());
+    }
+    let sampled_points = (max_points - 1) / stride as u64 + 1;
+    let expected_bytes = sampled_points
+        .checked_mul(record_size as u64)
+        .ok_or_else(|| "采样数据长度溢出".to_string())?;
+    if expected_bytes > MAX_CLOUD_SAMPLE_BYTES {
+        return Err(format!(
+            "点云采样结果超过 {} MB，暂不支持远端采样",
+            MAX_CLOUD_SAMPLE_BYTES / 1024 / 1024
+        ));
+    }
+    let cancel = cloud_cancel_flag(&fs_state, &cancel_id)?;
+    let script = r#"import sys
+path = sys.argv[1]
+data_off = int(sys.argv[2])
+rec = int(sys.argv[3])
+max_points = int(sys.argv[4])
+stride = int(sys.argv[5])
+out = sys.stdout.buffer
+try:
+    with open(path, 'rb') as f:
+        f.seek(data_off)
+        left = (max_points + stride - 1) // stride
+        batch = 4096
+        step = stride * rec
+        while left > 0:
+            take = batch if left > batch else left
+            raw = f.read(take * step)
+            if not raw:
+                break
+            parts = []
+            i = 0
+            n = len(raw)
+            while i + rec <= n:
+                parts.append(raw[i:i + rec])
+                i += step
+            if not parts:
+                break
+            out.write(b''.join(parts))
+            left -= len(parts)
+            if len(raw) < take * step:
+                break
+        out.flush()
+except BrokenPipeError:
+    try:
+        sys.stdout.close()
+    except Exception:
+        pass
+"#;
+    let command = format!(
+        "python3 -c {} {} {} {} {} {}",
+        shell_quote(script),
+        shell_quote(&path),
+        data_offset,
+        record_size,
+        max_points,
+        stride
+    );
+    let (bytes, stderr, exit) = ssh::exec_binary_file(
+        &state,
+        host_id,
+        &command,
+        cancel.clone(),
+        expected_bytes as usize + 1024,
+    )
+    .await?;
+    if cancel
+        .as_deref()
+        .is_some_and(|c| c.load(Ordering::Relaxed))
+    {
+        return Err("__cancelled__".into());
+    }
+    if exit != 0 {
+        return Err(format!("远端采样不可用：{}", stderr.trim()));
+    }
+    if bytes.len() as u64 != expected_bytes {
+        return Err(format!(
+            "远端采样数据长度异常：{} / {} 字节",
+            bytes.len(),
+            expected_bytes
+        ));
+    }
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]

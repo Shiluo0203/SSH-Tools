@@ -4,9 +4,13 @@ import {
   buildColors,
   computeCloudStats,
   parsePointCloud,
+  parsePcdHeader,
+  parsePcdBinaryBlocks,
+  MAX_RENDER_POINTS,
   type CloudData,
   type CloudStats,
   type ColorMode,
+  type PcdHeader,
 } from "./pointcloud";
 import { formatSize } from "./FsTypes";
 
@@ -140,9 +144,23 @@ export default function PointCloudViewer({
   const pickRef = useRef<{ a: number | null; b: number | null }>({ a: null, b: null });
   const drawRef = useRef<() => void>(() => {});
 
-  // 读取并解析
+  // 读取并解析（远程大点云优先远端等步长采样，快速、低延迟；关闭/切换可中断）
   useEffect(() => {
     const my = ++seqRef.current;
+    let disposed = false;
+    let activeCancelId: string | null = null;
+    const stopCancel = async (id: string) => {
+      try {
+        await invoke("transfer_cancel", { transferId: id });
+      } catch {
+        // 忽略
+      }
+      try {
+        await invoke("cloud_cancel_end", { cancelId: id });
+      } catch {
+        // 忽略
+      }
+    };
     setLoading(true);
     setError("");
     setData(null);
@@ -154,6 +172,13 @@ export default function PointCloudViewer({
     setLoadNote("正在读取点云…");
     (async () => {
       try {
+        let cancelId: string | undefined;
+        if (target.mode === "remote") {
+          cancelId = `cloud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          await invoke("cloud_cancel_start", { cancelId });
+          activeCancelId = cancelId;
+          if (disposed || my !== seqRef.current) throw new Error("__cancelled__");
+        }
         const readAll = async () => {
           let offset = 0;
           let total = 0;
@@ -166,13 +191,14 @@ export default function PointCloudViewer({
                     path: target.path,
                     offset,
                     len: CLOUD_CHUNK_BYTES,
+                    cancelId,
                   })
                 : await invoke<ArrayBuffer | Uint8Array | number[]>("local_read_chunk_raw", {
                     path: target.path,
                     offset,
                     len: CLOUD_CHUNK_BYTES,
                   });
-            if (my !== seqRef.current) throw new Error("__cancelled__");
+            if (disposed || my !== seqRef.current) throw new Error("__cancelled__");
             const rawBytes = rawChunkBytes(resp);
             if (rawBytes.byteLength < 8) throw new Error("读取点云分块返回数据异常");
             const dv = new DataView(rawBytes.buffer, rawBytes.byteOffset, 8);
@@ -201,15 +227,92 @@ export default function PointCloudViewer({
           if (!out) throw new Error("读取点云文件失败：没有数据");
           return { bytes: out, size: total };
         };
-        const { bytes, size } = await readAll();
-        if (my !== seqRef.current) return;
-        setFileSize(size || bytes.length);
-        setLoadNote(`正在解析 ${formatSize(size || bytes.length)} 点云…`);
-        // 先让加载文案刷新，再执行大文件解析
-        await new Promise((r) => setTimeout(r, 0));
-        if (my !== seqRef.current) return;
-        const cloud = parsePointCloud(target.name || target.path, bytes);
-        if (my !== seqRef.current) return;
+
+        let cloud: CloudData | null = null;
+        let totalSize = 0;
+        // 远程二进制 PCD 大文件：只读文件头，再让远端按与全量解析一致的步长均匀采样回传
+        if (target.mode === "remote" && cancelId) {
+          setLoadNote("正在读取点云文件头…");
+          const headResp = await invoke<ArrayBuffer | Uint8Array | number[]>("sftp_read_chunk_raw", {
+            hostId: target.hostId ?? 0,
+            path: target.path,
+            offset: 0,
+            len: 65536,
+            cancelId,
+          });
+          if (disposed || my !== seqRef.current) return;
+          const rawHead = rawChunkBytes(headResp);
+          if (rawHead.byteLength < 8) throw new Error("读取点云分块返回数据异常");
+          const hdv = new DataView(rawHead.buffer, rawHead.byteOffset, 8);
+          const headTotal = hdv.getUint32(0, true) + hdv.getUint32(4, true) * 4294967296;
+          if (headTotal > MAX_CLOUD_BYTES_CLIENT) {
+            throw new Error(
+              `点云文件超过 ${MAX_CLOUD_BYTES_CLIENT / 1024 / 1024} MB，暂不支持预览`
+            );
+          }
+          let hdr: PcdHeader | null = null;
+          try {
+            hdr = parsePcdHeader(rawHead.subarray(8));
+          } catch {
+            hdr = null;
+          }
+          if (hdr && hdr.dataMode === "binary" && hdr.recordSize > 0 && headTotal > 0) {
+            const bodyBytes = Math.max(0, headTotal - hdr.dataLineEnd);
+            const maxPoints = Math.min(hdr.points, Math.floor(bodyBytes / hdr.recordSize));
+            const stride = Math.max(1, Math.ceil(maxPoints / MAX_RENDER_POINTS));
+            const sampledPoints = Math.floor((maxPoints - 1) / stride) + 1;
+            const expectedBytes = sampledPoints * hdr.recordSize;
+            if (
+              maxPoints > MAX_RENDER_POINTS &&
+              stride > 1 &&
+              headTotal >= 8 * 1024 * 1024 &&
+              expectedBytes <= 64 * 1024 * 1024
+            ) {
+              setLoadNote(`正在远端采样读取 ${sampledPoints.toLocaleString()} 点…`);
+              try {
+                const sampleResp = await invoke<ArrayBuffer | Uint8Array | number[]>(
+                  "sftp_sample_pcd_raw",
+                  {
+                    hostId: target.hostId ?? 0,
+                    path: target.path,
+                    dataOffset: hdr.dataLineEnd,
+                    recordSize: hdr.recordSize,
+                    maxPoints,
+                    stride,
+                    cancelId,
+                  }
+                );
+                if (disposed || my !== seqRef.current) return;
+                const sampleBytes = rawChunkBytes(sampleResp);
+                if (sampleBytes.byteLength === expectedBytes) {
+                  totalSize = headTotal;
+                  setFileSize(headTotal);
+                  setLoadNote(`正在解析采样点云（${sampledPoints.toLocaleString()} 点）…`);
+                  await new Promise((r) => setTimeout(r, 0));
+                  if (disposed || my !== seqRef.current) return;
+                  cloud = parsePcdBinaryBlocks(hdr, [sampleBytes], hdr.points);
+                }
+              } catch (err: any) {
+                const m = String(err?.message ?? err);
+                if (m === "__cancelled__") throw err;
+                // 远端无 python3 或采样失败：静默回退完整读取
+              }
+            }
+          }
+        }
+
+        if (!cloud) {
+          const { bytes, size } = await readAll();
+          if (disposed || my !== seqRef.current) return;
+          totalSize = size || bytes.length;
+          setFileSize(totalSize);
+          setLoadNote(`正在解析 ${formatSize(totalSize)} 点云…`);
+          // 先让加载文案刷新，再执行大文件解析
+          await new Promise((r) => setTimeout(r, 0));
+          if (disposed || my !== seqRef.current) return;
+          cloud = parsePointCloud(target.name || target.path, bytes);
+        }
+        if (disposed || my !== seqRef.current) return;
         const st = computeCloudStats(cloud);
         cameraRef.current = {
           yaw: 0.82,
@@ -217,19 +320,27 @@ export default function PointCloudViewer({
           dist: st.radius * 2.8,
           target: [...st.center] as [number, number, number],
         };
-        setFileSize(size || bytes.length);
+        setFileSize(totalSize);
         setData(cloud);
         setStats(st);
         setColorMode("height");
         setLoading(false);
       } catch (e: any) {
-        if (my !== seqRef.current) return;
+        if (disposed || my !== seqRef.current) return;
         if (String(e?.message ?? e) === "__cancelled__") return;
         const msg = String(e?.message ?? e);
         setError(msg);
         setLoading(false);
       }
     })();
+    return () => {
+      disposed = true;
+      if (activeCancelId) {
+        const id = activeCancelId;
+        activeCancelId = null;
+        void stopCancel(id);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target.mode, target.hostId, target.path, target.name]);
 

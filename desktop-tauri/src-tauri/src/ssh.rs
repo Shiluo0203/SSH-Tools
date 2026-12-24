@@ -6,6 +6,7 @@
 //! - exec 同时分离 stdout / stderr，日志读取不会被警告污染
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -450,6 +451,58 @@ pub async fn exec_capture(
 
     Ok((
         String::from_utf8_lossy(&out).to_string(),
+        String::from_utf8_lossy(&err).to_string(),
+        exit,
+    ))
+}
+
+/// 在独立文件连接上执行二进制输出命令（用于远端点云采样），避免占用交互连接；支持取消
+pub async fn exec_binary_file(
+    state: &SshState,
+    host_id: i64,
+    command: &str,
+    cancel: Option<Arc<AtomicBool>>,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, String, i32), String> {
+    let handle = get_file_handle(state, host_id, None).await?;
+    let mut channel = open_channel(&handle).await?;
+    channel
+        .exec(false, command)
+        .await
+        .map_err(|e| format!("exec 失败：{e}"))?;
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut exit: i32 = -1;
+    loop {
+        if cancel
+            .as_deref()
+            .map(|c| c.load(Ordering::Relaxed))
+            .unwrap_or(false)
+        {
+            let _ = channel.close().await;
+            return Err("__cancelled__".into());
+        }
+        match tokio::time::timeout(Duration::from_millis(120), channel.wait()).await {
+            Ok(Some(ChannelMsg::Data { data })) => {
+                out.extend_from_slice(&data);
+                if out.len() > max_bytes {
+                    let _ = channel.close().await;
+                    return Err(format!("远端采样返回数据过大：超过 {} 字节", max_bytes));
+                }
+            }
+            Ok(Some(ChannelMsg::ExtendedData { data, .. })) => err.extend_from_slice(&data),
+            Ok(Some(ChannelMsg::ExitStatus { exit_status })) => exit = exit_status as i32,
+            // Eof 只表示 stdout 关闭，退出码随后才到；继续等到 Close/通道结束
+            Ok(Some(ChannelMsg::Eof)) => {}
+            Ok(Some(ChannelMsg::Close) | None) => break,
+            Ok(Some(_)) => {}
+            Err(_) => {}
+        }
+    }
+    let _ = channel.close().await;
+    Ok((
+        out,
         String::from_utf8_lossy(&err).to_string(),
         exit,
     ))

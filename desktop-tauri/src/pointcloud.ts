@@ -467,12 +467,25 @@ function parsePly(bytes: Uint8Array): CloudData {
 
 // ==================== PCD ====================
 
-interface PcdField {
+export interface PcdField {
   name: string;
   size: number;
   type: string; // F / U / I
   count: number;
   offset: number;
+}
+
+export interface PcdHeader {
+  dataLineEnd: number;
+  dataMode: "ascii" | "binary" | "binary_compressed";
+  points: number;
+  recordSize: number;
+  fields: PcdField[];
+  fx: PcdField;
+  fy: PcdField;
+  fz: PcdField;
+  fIntensity?: PcdField;
+  fRgb?: PcdField;
 }
 
 function pcdReadScalar(dv: DataView, off: number, field: PcdField, little = true): number {
@@ -548,9 +561,9 @@ function lzfDecompress(src: Uint8Array, outLen: number): Uint8Array {
   return out;
 }
 
-function parsePcd(bytes: Uint8Array): CloudData {
+export function parsePcdHeader(bytes: Uint8Array): PcdHeader {
   // 读取 ASCII 文件头直到独立成行的 DATA 行（不能直接搜子串，注释里可能含 "Data file"）
-  const scanLimit = Math.min(bytes.length, 16 * 1024);
+  const scanLimit = Math.min(bytes.length, 64 * 1024);
   const headerLines: string[] = [];
   let dataLineEnd = -1;
   let dataMode = "";
@@ -625,6 +638,55 @@ function parsePcd(bytes: Uint8Array): CloudData {
   if (!fx || !fy || !fz) throw new Error("PCD 文件缺少 x/y/z 字段");
   const fIntensity = f("intensity") || f("i") || f("scalar");
   const fRgb = f("rgb") || f("rgba");
+  return {
+    dataLineEnd,
+    dataMode,
+    points,
+    recordSize,
+    fields,
+    fx,
+    fy,
+    fz,
+    fIntensity,
+    fRgb,
+  };
+}
+
+/** 解析远端按等步长采样后返回的连续二进制记录（每条记录保持原始 PCD 字段布局） */
+export function parsePcdBinaryBlocks(header: PcdHeader, blocks: Uint8Array[], totalPoints: number): CloudData {
+  if (header.dataMode !== "binary") throw new Error("仅支持 binary PCD 采样记录解析");
+  const { recordSize, fx, fy, fz, fIntensity, fRgb } = header;
+  const col = new PointCollector(totalPoints);
+  for (const bytes of blocks) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const n = Math.floor(bytes.byteLength / Math.max(1, recordSize));
+    for (let i = 0; i < n; i++) {
+      const base = i * recordSize;
+      const x = pcdReadScalar(dv, base + fx.offset, fx);
+      const y = pcdReadScalar(dv, base + fy.offset, fy);
+      const z = pcdReadScalar(dv, base + fz.offset, fz);
+      let rgb: [number, number, number] | null = null;
+      if (fRgb) {
+        const off = base + fRgb.offset;
+        let packed = 0;
+        if (fRgb.size >= 4) packed = dv.getUint32(off, true);
+        else if (fRgb.size === 3) packed = dv.getUint8(off) | (dv.getUint8(off + 1) << 8) | (dv.getUint8(off + 2) << 16);
+        else if (fRgb.size === 1) packed = dv.getUint8(off);
+        rgb = [(packed >> 16) & 0xff, (packed >> 8) & 0xff, packed & 0xff];
+      }
+      const intensity = fIntensity ? pcdReadScalar(dv, base + fIntensity.offset, fIntensity) : null;
+      col.pushSampled(x, y, z, rgb, intensity);
+    }
+  }
+  col.seen = totalPoints;
+  const data = col.finish("PCD");
+  data.totalCount = totalPoints;
+  return data;
+}
+
+function parsePcd(bytes: Uint8Array): CloudData {
+  const hdr = parsePcdHeader(bytes);
+  const { dataLineEnd, dataMode, points, recordSize, fields, fx, fy, fz, fIntensity, fRgb } = hdr;
   const col = new PointCollector(points);
 
   if (dataMode === "ascii") {
