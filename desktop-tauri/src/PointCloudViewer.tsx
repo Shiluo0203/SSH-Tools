@@ -571,7 +571,20 @@ export default function PointCloudViewer({
       draw();
     };
 
+    const clearPicks = () => {
+      pickRef.current = { a: null, b: null };
+      setPicks([null, null]);
+      setMeasure(null);
+      draw();
+    };
+
     const onPointerDown = (ev: PointerEvent) => {
+      if (ev.button === 1) {
+        // 中键单击直接取消当前选点/测距
+        ev.preventDefault();
+        clearPicks();
+        return;
+      }
       if (ev.button !== 0 && ev.button !== 2) return;
       dragging = true;
       panning = ev.button === 2 || ev.shiftKey;
@@ -613,8 +626,12 @@ export default function PointCloudViewer({
       } catch {
         /* ignore */
       }
+      if (ev.type === "pointercancel") return;
       if (moved < 4 && ev.button === 0 && !ev.shiftKey) {
         pickAt(ev.clientX, ev.clientY);
+      } else if (moved < 4 && ev.button !== 0) {
+        // 右键等非左键单击：取消已选点位与测距结果
+        clearPicks();
       }
     };
     const onWheel = (ev: WheelEvent) => {
@@ -718,7 +735,7 @@ export default function PointCloudViewer({
         <button className="btn-mini" onClick={resetView} disabled={!stats} title="重置视角（双击画布也可重置）">
           重置视角
         </button>
-        <span className="pc-hint">左键旋转 · 右键/Shift 平移 · 滚轮缩放 · 单击点选测距</span>
+        <span className="pc-hint">左键单击选点测距 · 拖动旋转 · 右键/Shift 平移 · 右键/中键单击取消选点 · 滚轮缩放</span>
       </div>
 
       <div className="pc-stage" ref={stageRef}>
@@ -744,7 +761,7 @@ export default function PointCloudViewer({
         )}
         {!loading && !error && !measure && (
           <div className="pc-pick-tip">
-            {picks[0] != null ? "已选 A 点，再点一个点完成测距" : "单击点云上的点位开始测距"}
+            {picks[0] != null ? "已选 A 点，再点一个点完成测距（右键/中键单击取消）" : "左键单击点云上的点位开始测距"}
           </div>
         )}
       </div>
