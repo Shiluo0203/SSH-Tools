@@ -129,12 +129,19 @@ export function computeCloudStats(data: CloudData): CloudStats {
   let minIntensity = 0;
   let maxIntensity = 1;
   if (data.intensity && data.hasIntensity) {
-    minIntensity = Infinity;
-    maxIntensity = -Infinity;
-    for (let i = 0; i < count; i++) {
+    // P2–P98 截断：单个强反光尖峰不会把整体强度色阶压扁
+    const step = Math.max(1, Math.ceil(count / 20000));
+    const sample: number[] = [];
+    for (let i = 0; i < count; i += step) {
       const v = data.intensity[i];
-      if (v < minIntensity) minIntensity = v;
-      if (v > maxIntensity) maxIntensity = v;
+      if (Number.isFinite(v)) sample.push(v);
+    }
+    if (sample.length) {
+      sample.sort((a, b) => a - b);
+      const lo = Math.floor((sample.length - 1) * 0.02);
+      const hi = Math.max(lo, Math.ceil((sample.length - 1) * 0.98));
+      minIntensity = sample[lo];
+      maxIntensity = sample[hi];
     }
     if (!Number.isFinite(minIntensity)) minIntensity = 0;
     if (!Number.isFinite(maxIntensity) || maxIntensity <= minIntensity) maxIntensity = minIntensity + 1;

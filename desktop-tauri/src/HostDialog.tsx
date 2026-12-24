@@ -14,6 +14,7 @@ export interface HostInput {
   privateKey: string;
   passphrase: string;
   jumpChain: string; // JSON 数组
+  routes?: string; // 多路由方案 JSON 数组，由拓扑卡维护
   groupId: number | null;
   notes: string;
   startupCommands: string;
@@ -45,6 +46,7 @@ const EMPTY: HostInput = {
   privateKey: "",
   passphrase: "",
   jumpChain: "[]",
+  routes: "[]",
   groupId: null,
   notes: "",
   startupCommands: "",
@@ -76,6 +78,7 @@ export default function HostDialog({
       privateKey: (base as any).privateKey ?? "",
       passphrase: (base as any).passphrase ?? "",
       startupCommands: (base as any).startupCommands ?? "",
+      routes: (base as any).routes ?? "[]",
     });
     try {
       setJumpIds(JSON.parse(base.jumpChain || "[]"));
@@ -145,6 +148,7 @@ export default function HostDialog({
         input: {
           ...form,
           jumpChain: JSON.stringify(jumpIds),
+          routes: form.routes && form.routes.trim() ? form.routes : "[]",
         },
       });
       onSaved();

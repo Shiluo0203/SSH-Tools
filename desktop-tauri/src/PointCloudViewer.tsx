@@ -13,6 +13,7 @@ import {
   type PcdHeader,
 } from "./pointcloud";
 import { formatSize } from "./FsTypes";
+import { previewCacheGet, previewCacheKey, previewCachePut } from "./previewCache";
 
 export interface CloudTarget {
   mode: "local" | "remote";
@@ -230,8 +231,44 @@ export default function PointCloudViewer({
 
         let cloud: CloudData | null = null;
         let totalSize = 0;
+        let remoteStat: { size: number; mtime: number } | null = null;
+        if (target.mode === "remote" && target.hostId != null) {
+          try {
+            remoteStat = await invoke<{ size: number; mtime: number }>("sftp_stat", {
+              hostId: target.hostId,
+              path: target.path,
+            });
+          } catch {
+            remoteStat = null;
+          }
+          if (disposed || my !== seqRef.current) return;
+          // 小体积点云/图片类预览命中本地有界缓存时直接解析，不再读设备
+          if (remoteStat && remoteStat.size > 0 && remoteStat.size <= 64 * 1024 * 1024) {
+            const rawKey = previewCacheKey(
+              target.hostId,
+              target.path,
+              remoteStat.size,
+              remoteStat.mtime,
+              "cloudfull"
+            );
+            const hit = await previewCacheGet(rawKey);
+            if (disposed || my !== seqRef.current) return;
+            if (hit && hit.byteLength > 0) {
+              try {
+                totalSize = hit.byteLength;
+                setFileSize(totalSize);
+                setLoadNote("正在解析本地缓存点云…");
+                await new Promise((r) => setTimeout(r, 0));
+                if (disposed || my !== seqRef.current) return;
+                cloud = parsePointCloud(target.name || target.path, hit);
+              } catch {
+                cloud = null;
+              }
+            }
+          }
+        }
         // 远程二进制 PCD 大文件：只读文件头，再让远端按与全量解析一致的步长均匀采样回传
-        if (target.mode === "remote" && cancelId) {
+        if (target.mode === "remote" && cancelId && !cloud) {
           setLoadNote("正在读取点云文件头…");
           const headResp = await invoke<ArrayBuffer | Uint8Array | number[]>("sftp_read_chunk_raw", {
             hostId: target.hostId ?? 0,
@@ -268,34 +305,57 @@ export default function PointCloudViewer({
               headTotal >= 8 * 1024 * 1024 &&
               expectedBytes <= 64 * 1024 * 1024
             ) {
-              setLoadNote(`正在远端采样读取 ${sampledPoints.toLocaleString()} 点…`);
-              try {
-                const sampleResp = await invoke<ArrayBuffer | Uint8Array | number[]>(
-                  "sftp_sample_pcd_raw",
-                  {
-                    hostId: target.hostId ?? 0,
-                    path: target.path,
-                    dataOffset: hdr.dataLineEnd,
-                    recordSize: hdr.recordSize,
-                    maxPoints,
-                    stride,
-                    cancelId,
-                  }
-                );
+              const sampleKey =
+                remoteStat && target.hostId != null
+                  ? previewCacheKey(
+                      target.hostId,
+                      target.path,
+                      remoteStat.size,
+                      remoteStat.mtime,
+                      `cloud:${hdr.recordSize}:${stride}:${maxPoints}`
+                    )
+                  : "";
+              if (sampleKey) {
+                setLoadNote("正在读取本地缓存采样结果…");
+                const hit = await previewCacheGet(sampleKey);
                 if (disposed || my !== seqRef.current) return;
-                const sampleBytes = rawChunkBytes(sampleResp);
-                if (sampleBytes.byteLength === expectedBytes) {
+                if (hit && hit.byteLength === expectedBytes) {
                   totalSize = headTotal;
                   setFileSize(headTotal);
-                  setLoadNote(`正在解析采样点云（${sampledPoints.toLocaleString()} 点）…`);
-                  await new Promise((r) => setTimeout(r, 0));
-                  if (disposed || my !== seqRef.current) return;
-                  cloud = parsePcdBinaryBlocks(hdr, [sampleBytes], hdr.points);
+                  cloud = parsePcdBinaryBlocks(hdr, [hit], hdr.points);
                 }
-              } catch (err: any) {
-                const m = String(err?.message ?? err);
-                if (m === "__cancelled__") throw err;
-                // 远端无 python3 或采样失败：静默回退完整读取
+              }
+              if (!cloud) {
+                setLoadNote(`正在远端采样读取 ${sampledPoints.toLocaleString()} 点…`);
+                try {
+                  const sampleResp = await invoke<ArrayBuffer | Uint8Array | number[]>(
+                    "sftp_sample_pcd_raw",
+                    {
+                      hostId: target.hostId ?? 0,
+                      path: target.path,
+                      dataOffset: hdr.dataLineEnd,
+                      recordSize: hdr.recordSize,
+                      maxPoints,
+                      stride,
+                      cancelId,
+                    }
+                  );
+                  if (disposed || my !== seqRef.current) return;
+                  const sampleBytes = rawChunkBytes(sampleResp);
+                  if (sampleBytes.byteLength === expectedBytes) {
+                    totalSize = headTotal;
+                    setFileSize(headTotal);
+                    if (sampleKey) void previewCachePut(sampleKey, sampleBytes);
+                    setLoadNote(`正在解析采样点云（${sampledPoints.toLocaleString()} 点）…`);
+                    await new Promise((r) => setTimeout(r, 0));
+                    if (disposed || my !== seqRef.current) return;
+                    cloud = parsePcdBinaryBlocks(hdr, [sampleBytes], hdr.points);
+                  }
+                } catch (err: any) {
+                  const m = String(err?.message ?? err);
+                  if (m === "__cancelled__") throw err;
+                  // 远端无 python3 或采样失败：静默回退完整读取
+                }
               }
             }
           }
@@ -311,6 +371,23 @@ export default function PointCloudViewer({
           await new Promise((r) => setTimeout(r, 0));
           if (disposed || my !== seqRef.current) return;
           cloud = parsePointCloud(target.name || target.path, bytes);
+          if (
+            target.mode === "remote" &&
+            remoteStat &&
+            target.hostId != null &&
+            bytes.byteLength <= 64 * 1024 * 1024
+          ) {
+            void previewCachePut(
+              previewCacheKey(
+                target.hostId,
+                target.path,
+                remoteStat.size,
+                remoteStat.mtime,
+                "cloudfull"
+              ),
+              bytes
+            );
+          }
         }
         if (disposed || my !== seqRef.current) return;
         const st = computeCloudStats(cloud);

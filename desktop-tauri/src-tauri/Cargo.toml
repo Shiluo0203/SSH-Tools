@@ -1,6 +1,6 @@
 [package]
 name = "sshtools"
-version = "0.3.52"
+version = "0.3.53"
 description = "SSH Tools Desktop"
 edition = "2021"
 rust-version = "1.89"
@@ -29,6 +29,7 @@ cipher = "0.4"
 generic-array = "0.14"
 hmac = "0.12"
 sha2 = "0.10"
+getrandom = "0.2"
 dirs = "7"
 tauri-plugin-dialog = "2"
 

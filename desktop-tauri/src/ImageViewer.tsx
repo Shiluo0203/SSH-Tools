@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type SyntheticEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatSize } from "./FsTypes";
+import { previewCacheGet, previewCacheKey, previewCachePut } from "./previewCache";
 import { imageFormatLabel, imageMime, imageExt } from "./image";
 
 export interface ImageTarget {
@@ -158,7 +159,38 @@ export default function ImageViewer({
           return { bytes: out, size: total };
         };
 
-        const { bytes, size } = await readAll();
+        let cachedBytes: Uint8Array | null = null;
+        let cacheId = "";
+        let cachedSize = 0;
+        if (target.mode === "remote" && target.hostId != null) {
+          try {
+            const stat = await invoke<{ size: number; mtime: number }>("sftp_stat", {
+              hostId: target.hostId,
+              path: target.path,
+            });
+            if (my !== seqRef.current) return;
+            cacheId = previewCacheKey(target.hostId, target.path, stat.size, stat.mtime, "image");
+            cachedSize = stat.size;
+            cachedBytes = await previewCacheGet(cacheId);
+            if (my !== seqRef.current) return;
+            if (cachedBytes) setLoadNote("正在解码本地缓存图片…");
+          } catch {
+            cachedBytes = null;
+          }
+        }
+        let bytes: Uint8Array;
+        let size: number;
+        if (cachedBytes) {
+          bytes = cachedBytes;
+          size = cachedSize;
+        } else {
+          const got = await readAll();
+          bytes = got.bytes;
+          size = got.size;
+          if (target.mode === "remote" && cacheId && bytes.byteLength <= MAX_IMAGE_BYTES) {
+            void previewCachePut(cacheId, bytes);
+          }
+        }
         if (my !== seqRef.current) return;
         const blob = new Blob([bytes as unknown as BlobPart], { type: imageMime(target.name || target.path) });
         const url = URL.createObjectURL(blob);

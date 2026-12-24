@@ -12,6 +12,7 @@ pub struct HostRow {
     pub auth_type: String,
     pub group_id: Option<i64>,
     pub jump_chain: String,
+    pub routes: String,
     pub notes: String,
     pub startup_commands: String,
 }
@@ -29,6 +30,7 @@ pub struct HostConn {
     pub private_key: String,
     pub passphrase: String,
     pub jump_chain: String,
+    pub routes: String,
     pub startup_commands: String,
 }
 
@@ -45,6 +47,8 @@ pub struct HostInput {
     pub private_key: String,
     pub passphrase: String,
     pub jump_chain: String,
+    #[serde(default)]
+    pub routes: String,
     pub group_id: Option<i64>,
     pub notes: String,
     #[serde(default)]
@@ -131,6 +135,7 @@ fn migrate_hosts(conn: &mut Connection) -> Result<()> {
         ("notes", "TEXT DEFAULT ''"),
         ("group_id", "INTEGER"),
         ("startup_commands", "TEXT DEFAULT ''"),
+        ("routes", "TEXT DEFAULT '[]'"),
     ] {
         if !has(name) {
             tx.execute(
@@ -172,7 +177,8 @@ fn open() -> Result<Connection> {
             tunnels       TEXT DEFAULT '[]',
             notes         TEXT DEFAULT '',
             group_id      INTEGER,
-            startup_commands TEXT DEFAULT ''
+            startup_commands TEXT DEFAULT '',
+            routes        TEXT DEFAULT '[]'
         );
         CREATE TABLE IF NOT EXISTS mqtt_brokers (
             id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -212,7 +218,7 @@ pub fn list_hosts() -> Result<Vec<HostRow>> {
     let conn = open()?;
     let mut stmt = conn.prepare(
         "SELECT id, name, host, port, username, auth_type, group_id,
-                COALESCE(jump_chain, '[]'), COALESCE(notes, ''),
+                COALESCE(jump_chain, '[]'), COALESCE(routes, '[]'), COALESCE(notes, ''),
                 COALESCE(startup_commands, '')
            FROM hosts ORDER BY name COLLATE NOCASE",
     )?;
@@ -227,8 +233,9 @@ pub fn list_hosts() -> Result<Vec<HostRow>> {
                 auth_type: r.get(5)?,
                 group_id: r.get(6)?,
                 jump_chain: r.get(7)?,
-                notes: r.get(8)?,
-                startup_commands: r.get(9)?,
+                routes: r.get(8)?,
+                notes: r.get(9)?,
+                startup_commands: r.get(10)?,
             })
         })?
         .collect::<Result<Vec<_>>>()?;
@@ -281,7 +288,7 @@ pub fn get_host(id: i64) -> Result<Option<HostConn>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, host, port, username, auth_type,
                 COALESCE(password, ''), COALESCE(private_key, ''), COALESCE(passphrase, ''),
-                COALESCE(jump_chain, '[]'), COALESCE(startup_commands, '')
+                COALESCE(jump_chain, '[]'), COALESCE(routes, '[]'), COALESCE(startup_commands, '')
            FROM hosts WHERE id = ?1",
     )?;
     let mut rows = stmt.query_map([id], |r| {
@@ -296,7 +303,8 @@ pub fn get_host(id: i64) -> Result<Option<HostConn>> {
             private_key: r.get(7)?,
             passphrase: r.get(8)?,
             jump_chain: r.get(9)?,
-            startup_commands: r.get(10)?,
+            routes: r.get(10)?,
+            startup_commands: r.get(11)?,
         })
     })?;
     match rows.next() {
@@ -318,33 +326,64 @@ pub fn save_host(input: HostInput) -> Result<i64> {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap_or_default();
-        let password = if input.password.is_empty() { old_pw } else { input.password };
-        let private_key = if input.private_key.is_empty() { old_key } else { input.private_key };
-        let passphrase = if input.passphrase.is_empty() { old_pp } else { input.passphrase };
+        let password = if input.password.is_empty() { old_pw } else { crate::secrets::encrypt(&input.password) };
+        let private_key = if input.private_key.is_empty() { old_key } else { crate::secrets::encrypt(&input.private_key) };
+        let passphrase = if input.passphrase.is_empty() { old_pp } else { crate::secrets::encrypt(&input.passphrase) };
+        let routes = if input.routes.trim().is_empty() { "[]".to_string() } else { input.routes.clone() };
         conn.execute(
             "UPDATE hosts SET name=?1, host=?2, port=?3, username=?4, auth_type=?5,
                   password=?6, private_key=?7, passphrase=?8, jump_chain=?9,
-                  notes=?10, group_id=?11, startup_commands=?12 WHERE id=?13",
+                  notes=?10, group_id=?11, startup_commands=?12, routes=?13 WHERE id=?14",
             rusqlite::params![
                 input.name, input.host, input.port, input.username, input.auth_type,
                 password, private_key, passphrase, input.jump_chain,
-                input.notes, input.group_id, input.startup_commands, id
+                input.notes, input.group_id, input.startup_commands, routes, id
             ],
         )?;
         Ok(id)
     } else {
+        let password = crate::secrets::encrypt(&input.password);
+        let private_key = crate::secrets::encrypt(&input.private_key);
+        let passphrase = crate::secrets::encrypt(&input.passphrase);
+        let routes = if input.routes.trim().is_empty() { "[]".to_string() } else { input.routes.clone() };
         conn.execute(
             "INSERT INTO hosts (name, host, port, username, auth_type, password,
-                 private_key, passphrase, jump_chain, notes, group_id, startup_commands)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                 private_key, passphrase, jump_chain, notes, group_id, startup_commands, routes)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             rusqlite::params![
                 input.name, input.host, input.port, input.username, input.auth_type,
-                input.password, input.private_key, input.passphrase, input.jump_chain,
-                input.notes, input.group_id, input.startup_commands
+                password, private_key, passphrase, input.jump_chain,
+                input.notes, input.group_id, input.startup_commands, routes
             ],
         )?;
         Ok(conn.last_insert_rowid())
     }
+}
+
+/// 拓扑卡/多路由切换：只改连接地址与跳板链，不触碰凭据
+pub fn update_host_endpoint(
+    id: i64,
+    host: &str,
+    port: i64,
+    jump_chain: &str,
+) -> Result<(), String> {
+    let conn = open().map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE hosts SET host=?1, port=?2, jump_chain=?3 WHERE id=?4",
+        rusqlite::params![host, port, jump_chain, id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn update_host_routes(id: i64, routes: &str) -> Result<(), String> {
+    let conn = open().map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE hosts SET routes=?1 WHERE id=?2",
+        rusqlite::params![routes, id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn delete_host(id: i64) -> Result<()> {
@@ -495,6 +534,15 @@ pub fn get_broker(id: i64) -> Result<Option<BrokerConn>> {
 pub fn save_broker(input: BrokerInput) -> Result<i64> {
     let conn = open()?;
     if let Some(id) = input.id {
+        let old_pw: String = conn
+            .query_row(
+                "SELECT COALESCE(password,'') FROM mqtt_brokers WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let raw_pw = if input.password.is_empty() { old_pw } else { input.password.clone() };
+        let password = crate::secrets::encrypt(&raw_pw);
         conn.execute(
             "UPDATE mqtt_brokers SET name=?1, host=?2, port=?3, scheme=?4, client_id=?5,
                   username=?6, password=?7, keepalive=?8, protocol=?9, notes=?10 WHERE id=?11",
@@ -505,7 +553,7 @@ pub fn save_broker(input: BrokerInput) -> Result<i64> {
                 input.scheme,
                 input.client_id,
                 input.username,
-                input.password,
+                password,
                 input.keepalive,
                 input.protocol,
                 input.notes,
@@ -514,6 +562,7 @@ pub fn save_broker(input: BrokerInput) -> Result<i64> {
         )?;
         Ok(id)
     } else {
+        let password = crate::secrets::encrypt(&input.password);
         conn.execute(
             "INSERT INTO mqtt_brokers (name, host, port, scheme, client_id, username,
                  password, keepalive, protocol, topics, notes)
@@ -525,7 +574,7 @@ pub fn save_broker(input: BrokerInput) -> Result<i64> {
                 input.scheme,
                 input.client_id,
                 input.username,
-                input.password,
+                password,
                 input.keepalive,
                 input.protocol,
                 input.notes

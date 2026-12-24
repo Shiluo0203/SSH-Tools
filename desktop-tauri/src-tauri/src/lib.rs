@@ -20,6 +20,7 @@ pub struct HostView {
     pub auth_type: String,
     pub group_id: Option<i64>,
     pub jump_chain: String,
+    pub routes: String,
     pub notes: String,
     pub startup_commands: String,
 }
@@ -58,6 +59,7 @@ fn list_hosts() -> Result<Vec<HostView>, String> {
             auth_type: h.auth_type,
             group_id: h.group_id,
             jump_chain: h.jump_chain,
+            routes: h.routes,
             notes: h.notes,
             startup_commands: h.startup_commands,
         })
@@ -109,6 +111,24 @@ fn save_host(input: db::HostInput) -> Result<i64, String> {
 #[tauri::command]
 fn delete_host(id: i64) -> Result<(), String> {
     db::delete_host(id).map_err(|e| e.to_string())
+}
+
+/// 拓扑卡/多路由切换：只更新连接端点与跳板链
+#[tauri::command]
+fn update_host_endpoint(
+    id: i64,
+    host: String,
+    port: i64,
+    jump_chain: String,
+) -> Result<(), String> {
+    db::update_host_endpoint(id, &host, port, &jump_chain)?;
+    db::audit("host_route", &id.to_string(), &format!("切换连接端点 {host}:{port}"));
+    Ok(())
+}
+
+#[tauri::command]
+fn update_host_routes(id: i64, routes: String) -> Result<(), String> {
+    db::update_host_routes(id, &routes)
 }
 
 #[tauri::command]
@@ -326,6 +346,8 @@ pub fn run() {
             save_host,
             delete_host,
             move_host,
+            update_host_endpoint,
+            update_host_routes,
             create_group,
             rename_group,
             delete_group,
@@ -345,6 +367,9 @@ pub fn run() {
             clipboard_set,
             fs::sftp_home,
             fs::sftp_list,
+            fs::sftp_stat,
+            fs::sftp_download_tar,
+            fs::sftp_upload_tar,
             fs::sftp_dir_size,
             fs::sftp_mkdir,
             fs::sftp_rename,

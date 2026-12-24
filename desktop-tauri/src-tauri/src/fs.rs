@@ -15,6 +15,7 @@ use std::io::SeekFrom;
 use base64::Engine as _;
 use russh_sftp::client::{Config as SftpConfig, SftpSession};
 use russh_sftp::protocol::FileType;
+use russh::ChannelMsg;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -345,6 +346,32 @@ pub async fn sftp_list(
 }
 
 #[tauri::command]
+pub async fn sftp_stat(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+) -> Result<FsEntry, String> {
+    let sftp = sftp_for_reads(&state, host_id, SFTP_READS_BROWSE).await?;
+    let meta = sftp
+        .metadata(path.as_str())
+        .await
+        .map_err(|e| format!("读取 {path} 信息失败：{e}"))?;
+    let ftype: FileType = meta.file_type();
+    let is_dir = ftype.is_dir();
+    let is_symlink = ftype.is_symlink();
+    let _ = sftp.close().await;
+    Ok(FsEntry {
+        name: base_name(&path),
+        path,
+        is_dir,
+        is_symlink,
+        size: meta.size.unwrap_or(0),
+        mtime: meta.mtime.map(|v| v as i64).unwrap_or(0),
+        perms: mode_string(meta.permissions, is_dir, is_symlink),
+    })
+}
+
+#[tauri::command]
 pub async fn sftp_dir_size(
     state: State<'_, SshState>,
     host_id: i64,
@@ -441,6 +468,91 @@ fn retryable_download_error(message: &str) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn download_via_cat(
+    app: &AppHandle,
+    state: &SshState,
+    host_id: i64,
+    remote_path: &str,
+    part: &Path,
+    name: &str,
+    transfer_id: &str,
+    total: u64,
+    cancel: &AtomicBool,
+) -> Result<u64, String> {
+    let handle = ssh::get_file_handle(state, host_id, None).await?;
+    let mut channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("cat 通道打开失败：{e}"))?;
+    let q = shell_quote(remote_path);
+    let cmd = format!(
+        "if command -v nice >/dev/null 2>&1; then exec nice -n 10 cat -- {q}; else exec cat -- {q}; fi"
+    );
+    channel
+        .exec(false, cmd)
+        .await
+        .map_err(|e| format!("cat 通道启动失败：{e}"))?;
+    let mut local = tokio::fs::File::create(part)
+        .await
+        .map_err(|e| format!("打开本地临时文件失败：{e}"))?;
+    let mut done: u64 = 0;
+    let mut last = Instant::now();
+    let mut stderr = Vec::new();
+    let mut exit: i32 = -1;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = channel.close().await;
+            return Err("已取消".into());
+        }
+        match tokio::time::timeout(Duration::from_millis(250), channel.wait()).await {
+            Ok(Some(ChannelMsg::Data { data })) => {
+                local
+                    .write_all(&data)
+                    .await
+                    .map_err(|e| format!("写入本地文件失败：{e}"))?;
+                done += data.len() as u64;
+                if last.elapsed() > Duration::from_millis(150) {
+                    emit(
+                        app,
+                        TransferProgress {
+                            transfer_id: transfer_id.to_string(),
+                            name: name.to_string(),
+                            transferred: done,
+                            total,
+                            state: "running".into(),
+                            message: "cat 流式传输".into(),
+                        },
+                    );
+                    last = Instant::now();
+                }
+            }
+            Ok(Some(ChannelMsg::ExtendedData { data, .. })) => stderr.extend_from_slice(&data),
+            Ok(Some(ChannelMsg::ExitStatus { exit_status })) => exit = exit_status as i32,
+            // Eof 只代表 stdout 结束，退出码随后到达，继续等待 Close
+            Ok(Some(ChannelMsg::Eof)) => {}
+            Ok(Some(ChannelMsg::Close) | None) => break,
+            Ok(Some(_)) => {}
+            Err(_) => {}
+        }
+    }
+    let _ = local.flush().await;
+    let _ = channel.close().await;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
+    if exit != 0 || done == 0 && total > 0 {
+        return Err(format!(
+            "cat 读取失败（exit {exit}）：{}",
+            String::from_utf8_lossy(&stderr).trim()
+        ));
+    }
+    if total > 0 && done != total {
+        return Err(format!("cat 传输不完整：{done}/{total} 字节"));
+    }
+    Ok(done)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn download_attempt(
     app: &AppHandle,
     state: &SshState,
@@ -471,6 +583,33 @@ async fn download_attempt(
     if total > 0 && done == total {
         let _ = sftp.close().await;
         return Ok(done);
+    }
+    // 单文件优先走 exec cat 流式快路径：没有 SFTP 分块往返，高延迟链路更快；
+    // 失败（权限不足/远端不支持）自动回退到下面的 SFTP 分块读取。
+    if done == 0 {
+        match download_via_cat(
+            app,
+            state,
+            host_id,
+            remote_path,
+            part,
+            name,
+            transfer_id,
+            total,
+            cancel,
+        )
+        .await
+        {
+            Ok(n) => return Ok(n),
+            Err(e) if e.contains("已取消") => {
+                let _ = sftp.close().await;
+                return Err(e);
+            }
+            Err(e) => {
+                eprintln!("[sftp] cat 快路径失败，回退 SFTP：{e}");
+                let _ = tokio::fs::remove_file(part).await;
+            }
+        }
     }
 
     let mut remote = sftp
@@ -684,6 +823,653 @@ pub async fn sftp_download(
         Ok(SkipMark::Skipped) => Ok(0),
         Err(e) => Err(e),
     }
+}
+
+// ==================== tar 流式目录传输 ====================
+
+fn safe_id_part(transfer_id: &str) -> String {
+    transfer_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect()
+}
+
+fn sanitize_tar_rel(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim().trim_start_matches("./").trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in trimmed.split('/') {
+        if comp.is_empty() || comp == "." {
+            continue;
+        }
+        if comp == ".." {
+            return None;
+        }
+        out.push(comp);
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn tar_is_zero_block(block: &[u8]) -> bool {
+    block.iter().all(|&b| b == 0)
+}
+
+fn tar_field_str(field: &[u8]) -> String {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).to_string()
+}
+
+fn tar_parse_size(field: &[u8]) -> u64 {
+    // 标准八进制；少数实现会在高位使用 base-256
+    if field.first().map(|&b| b & 0x80 != 0).unwrap_or(false) {
+        let mut v: u64 = 0;
+        for &b in &field[..8.min(field.len())] {
+            v = (v << 8) | (b as u64);
+        }
+        return v & 0x7fff_ffff_ffff_ffff;
+    }
+    let s = tar_field_str(field);
+    u64::from_str_radix(s.trim(), 8).unwrap_or(0)
+}
+
+enum TarBody {
+    File(tokio::fs::File),
+    Name(Vec<u8>),
+    Skip,
+}
+
+struct TarExtractor {
+    root: PathBuf,
+    pending: Vec<u8>,
+    cur: Option<(TarBody, u64, usize)>, // body, remaining bytes, padding after body
+    pad: usize,
+    long_name: Option<String>,
+    finished: bool,
+    files: u64,
+}
+
+impl TarExtractor {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            pending: Vec::new(),
+            cur: None,
+            pad: 0,
+            long_name: None,
+            finished: false,
+            files: 0,
+        }
+    }
+
+    async fn feed(&mut self, data: &[u8]) -> Result<(), String> {
+        self.pending.extend_from_slice(data);
+        self.process().await
+    }
+
+    async fn process(&mut self) -> Result<(), String> {
+        loop {
+            if self.finished {
+                self.pending.clear();
+                return Ok(());
+            }
+            if self.pad > 0 {
+                if self.pending.is_empty() {
+                    return Ok(());
+                }
+                let take = self.pad.min(self.pending.len());
+                self.pending.drain(..take);
+                self.pad -= take;
+                continue;
+            }
+            if let Some((body, remaining, pad_after)) = self.cur.take() {
+                if self.pending.is_empty() {
+                    self.cur = Some((body, remaining, pad_after));
+                    return Ok(());
+                }
+                let take = (remaining as usize).min(self.pending.len());
+                let chunk: Vec<u8> = self.pending.drain(..take).collect();
+                let left = remaining - take as u64;
+                let next_body = match body {
+                    TarBody::File(mut f) => {
+                        f.write_all(&chunk)
+                            .await
+                            .map_err(|e| format!("写入本地文件失败：{e}"))?;
+                        if left == 0 {
+                            let _ = f.flush().await;
+                            None
+                        } else {
+                            Some(TarBody::File(f))
+                        }
+                    }
+                    TarBody::Name(mut buf) => {
+                        buf.extend_from_slice(&chunk);
+                        if left == 0 {
+                            let s = String::from_utf8_lossy(&buf).trim_end_matches('\0').to_string();
+                            self.long_name = Some(s);
+                            None
+                        } else {
+                            Some(TarBody::Name(buf))
+                        }
+                    }
+                    TarBody::Skip => None,
+                };
+                if let Some(b) = next_body {
+                    self.cur = Some((b, left, pad_after));
+                } else if left == 0 {
+                    self.pad = pad_after;
+                }
+                continue;
+            }
+            if self.pending.len() < 512 {
+                return Ok(());
+            }
+            let header: Vec<u8> = self.pending.drain(..512).collect();
+            if tar_is_zero_block(&header) {
+                self.finished = true;
+                self.pending.clear();
+                return Ok(());
+            }
+            let typeflag = header[156];
+            let raw_name = {
+                let name = tar_field_str(&header[0..100]);
+                let prefix = tar_field_str(&header[345..500]);
+                if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                }
+            };
+            let size = tar_parse_size(&header[124..136]);
+            let pad_after = ((512 - (size % 512)) % 512) as usize;
+            let long_name = self.long_name.take();
+            let full_name = long_name.unwrap_or(raw_name);
+            match typeflag {
+                b'L' | b'K' => {
+                    self.cur = Some((TarBody::Name(Vec::new()), size, pad_after));
+                }
+                b'x' | b'g' => {
+                    self.cur = Some((TarBody::Skip, size, pad_after));
+                }
+                b'5' => {
+                    if let Some(rel) = sanitize_tar_rel(&full_name) {
+                        tokio::fs::create_dir_all(self.root.join(rel))
+                            .await
+                            .map_err(|e| format!("创建本地目录失败：{e}"))?;
+                    }
+                }
+                b'0' | 0 => {
+                    if let Some(rel) = sanitize_tar_rel(&full_name) {
+                        let target = self.root.join(rel);
+                        if let Some(parent) = target.parent() {
+                            tokio::fs::create_dir_all(parent)
+                                .await
+                                .map_err(|e| format!("创建本地目录失败：{e}"))?;
+                        }
+                        let f = tokio::fs::File::create(&target)
+                            .await
+                            .map_err(|e| format!("创建本地文件失败：{e}"))?;
+                        self.files += 1;
+                        self.cur = Some((TarBody::File(f), size, pad_after));
+                    } else {
+                        self.cur = Some((TarBody::Skip, size, pad_after));
+                    }
+                }
+                _ => {
+                    // 软链接/硬链接/设备节点等不落盘，避免越界或权限问题
+                    self.cur = Some((TarBody::Skip, size, pad_after));
+                }
+            }
+        }
+    }
+}
+
+/// 目录下载：远端 `nice -n 10 tar -C <dir> -cf - .` 单流回传，本机临时目录解包完成后原子替换
+#[tauri::command]
+pub async fn sftp_download_tar(
+    app: AppHandle,
+    state: State<'_, SshState>,
+    fs_state: State<'_, FsState>,
+    host_id: i64,
+    remote_dir: String,
+    local_dir: String,
+    transfer_id: String,
+) -> Result<u64, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    fs_state
+        .cancels
+        .lock()
+        .unwrap()
+        .insert(transfer_id.clone(), cancel.clone());
+    let name = base_name(&remote_dir);
+    let result = async {
+        let handle = ssh::get_file_handle(&state, host_id, None).await?;
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| format!("tar 通道打开失败：{e}"))?;
+        let q = shell_quote(&remote_dir);
+        let cmd = format!(
+            "if command -v nice >/dev/null 2>&1; then exec nice -n 10 tar -C {q} -cf - .; else exec tar -C {q} -cf - .; fi"
+        );
+        channel
+            .exec(false, cmd)
+            .await
+            .map_err(|e| format!("tar 通道启动失败：{e}"))?;
+
+        let target = PathBuf::from(&local_dir);
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("创建本地目录失败：{e}"))?;
+        }
+        let staging = partial_download_path(&target, &transfer_id);
+        if tokio::fs::try_exists(&staging).await.unwrap_or(false) {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+        }
+        tokio::fs::create_dir_all(&staging)
+            .await
+            .map_err(|e| format!("创建本地临时目录失败：{e}"))?;
+        let mut extractor = TarExtractor::new(staging.clone());
+        let mut archive_bytes: u64 = 0;
+        let mut stderr = Vec::new();
+        let mut exit: i32 = -1;
+        let mut last = Instant::now();
+        let mut failure: Option<String> = None;
+
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                failure = Some("已取消".into());
+                break;
+            }
+            match tokio::time::timeout(Duration::from_millis(250), channel.wait()).await {
+                Ok(Some(ChannelMsg::Data { data })) => {
+                    archive_bytes += data.len() as u64;
+                    if let Err(e) = extractor.feed(&data).await {
+                        failure = Some(e);
+                        break;
+                    }
+                    if last.elapsed() > Duration::from_millis(150) {
+                        emit(
+                            &app,
+                            TransferProgress {
+                                transfer_id: transfer_id.clone(),
+                                name: name.clone(),
+                                transferred: archive_bytes,
+                                total: 0,
+                                state: "running".into(),
+                                message: "tar 流式传输".into(),
+                            },
+                        );
+                        last = Instant::now();
+                    }
+                }
+                Ok(Some(ChannelMsg::ExtendedData { data, .. })) => stderr.extend_from_slice(&data),
+                Ok(Some(ChannelMsg::ExitStatus { exit_status })) => exit = exit_status as i32,
+                Ok(Some(ChannelMsg::Eof)) => {}
+                Ok(Some(ChannelMsg::Close) | None) => break,
+                Ok(Some(_)) => {}
+                Err(_) => {}
+            }
+        }
+        let _ = channel.close().await;
+        if let Some(e) = failure {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(e);
+        }
+        if exit != 0 {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(format!(
+                "远端 tar 失败（exit {exit}）：{}",
+                String::from_utf8_lossy(&stderr).trim()
+            ));
+        }
+        if !extractor.finished && extractor.cur.is_some() {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err("tar 数据不完整（目录可能包含长路径软链接或传输中断）".into());
+        }
+        if tokio::fs::try_exists(&target).await.unwrap_or(false) {
+            if target.is_dir() {
+                tokio::fs::remove_dir_all(&target)
+                    .await
+                    .map_err(|e| format!("替换本地目录失败：{e}"))?;
+            } else {
+                tokio::fs::remove_file(&target)
+                    .await
+                    .map_err(|e| format!("替换本地同名文件失败：{e}"))?;
+            }
+        }
+        tokio::fs::rename(&staging, &target)
+            .await
+            .map_err(|e| format!("保存本地目录失败：{e}"))?;
+        Ok(archive_bytes)
+    }
+    .await;
+    fs_state.cancels.lock().unwrap().remove(&transfer_id);
+    match &result {
+        Ok(done) => emit(
+            &app,
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                name: name.clone(),
+                transferred: *done,
+                total: *done,
+                state: "done".into(),
+                message: local_dir.clone(),
+            },
+        ),
+        Err(e) => emit(
+            &app,
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                name: name.clone(),
+                transferred: 0,
+                total: 0,
+                state: if e.contains("已取消") { "cancelled" } else { "error" }.into(),
+                message: e.to_string(),
+            },
+        ),
+    }
+    result
+}
+
+struct LocalTarEntry {
+    rel: String,
+    path: PathBuf,
+    is_dir: bool,
+    size: u64,
+    mode: u32,
+    mtime: u64,
+}
+
+fn collect_local_tar_entries(
+    base: &Path,
+    dir: &Path,
+    out: &mut Vec<LocalTarEntry>,
+) -> Result<u64, String> {
+    let mut children: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| format!("读取本地目录 {} 失败：{e}", dir.display()))?
+        .filter_map(|e| e.ok())
+        .collect();
+    children.sort_by_key(|e| e.file_name());
+    let mut total = 0u64;
+    for ent in children {
+        let path = ent.path();
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(base)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::MetadataExt;
+            meta.mode() & 0o777
+        };
+        #[cfg(not(unix))]
+        let mode = if meta.is_dir() { 0o755 } else { 0o644 };
+        if meta.is_dir() {
+            out.push(LocalTarEntry {
+                rel,
+                path: path.clone(),
+                is_dir: true,
+                size: 0,
+                mode,
+                mtime,
+            });
+            total += collect_local_tar_entries(base, &path, out)?;
+        } else if meta.is_file() {
+            let size = meta.len();
+            out.push(LocalTarEntry {
+                rel,
+                path,
+                is_dir: false,
+                size,
+                mode,
+                mtime,
+            });
+            total += size;
+        }
+    }
+    Ok(total)
+}
+
+fn tar_write_octal(field: &mut [u8], value: u64) {
+    let width = field.len().saturating_sub(1);
+    let text = format!("{:0width$o}", value, width = width);
+    let bytes = text.as_bytes();
+    let start = bytes.len().saturating_sub(width);
+    field[..width].fill(b'0');
+    field[..width].copy_from_slice(&bytes[start..start + width.min(bytes.len())]);
+    field[width] = 0;
+}
+
+fn build_tar_header(name: &str, typeflag: u8, size: u64, mode: u32, mtime: u64) -> [u8; 512] {
+    let mut h = [0u8; 512];
+    let nb = name.as_bytes();
+    let take = nb.len().min(100);
+    h[..take].copy_from_slice(&nb[..take]);
+    tar_write_octal(&mut h[100..108], mode as u64);
+    tar_write_octal(&mut h[108..116], 0);
+    tar_write_octal(&mut h[116..124], 0);
+    tar_write_octal(&mut h[124..136], size);
+    tar_write_octal(&mut h[136..148], mtime);
+    h[148..156].fill(b' ');
+    h[156] = typeflag;
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    let sum: u32 = h.iter().map(|&b| b as u32).sum();
+    let text = format!("{:06o}\0 ", sum);
+    h[148..156].copy_from_slice(&text.as_bytes()[..8]);
+    h
+}
+
+async fn channel_send_tar(
+    channel: &mut russh::Channel<russh::client::Msg>,
+    data: &[u8],
+) -> Result<(), String> {
+    channel
+        .data(data)
+        .await
+        .map_err(|e| format!("发送 tar 数据失败：{e}"))
+}
+
+/// 目录上传：本地边打包边通过 SSH 通道写入远端 `tar -xf -`，先落临时目录再替换
+#[tauri::command]
+pub async fn sftp_upload_tar(
+    app: AppHandle,
+    state: State<'_, SshState>,
+    fs_state: State<'_, FsState>,
+    host_id: i64,
+    local_dir: String,
+    remote_dir: String,
+    transfer_id: String,
+) -> Result<u64, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    fs_state
+        .cancels
+        .lock()
+        .unwrap()
+        .insert(transfer_id.clone(), cancel.clone());
+    let name = base_name(&local_dir);
+    let result = async {
+        let local_base = PathBuf::from(&local_dir);
+        let mut entries = Vec::new();
+        let total = collect_local_tar_entries(&local_base, &local_base, &mut entries)?;
+        let handle = ssh::get_file_handle(&state, host_id, None).await?;
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| format!("tar 上传通道打开失败：{e}"))?;
+        let remote_clean = remote_dir.trim_end_matches('/');
+        let safe = safe_id_part(&transfer_id);
+        let tmp = format!("{remote_clean}.sshtools-part-{safe}");
+        let rq = shell_quote(remote_clean);
+        let tq = shell_quote(&tmp);
+        let cmd = format!(
+            "set -e; rm -rf {tq}; mkdir -p {tq}; tar -xf - -C {tq}; if [ -e {rq} ]; then mkdir -p {rq}; cp -a {tq}/. {rq}/; rm -rf {tq}; else mv {tq} {rq}; fi"
+        );
+        channel
+            .exec(false, cmd)
+            .await
+            .map_err(|e| format!("tar 上传通道启动失败：{e}"))?;
+
+        let mut sent: u64 = 0;
+        let mut last = Instant::now();
+        let mut aborted: Option<String> = None;
+        for ent in &entries {
+            if cancel.load(Ordering::Relaxed) {
+                aborted = Some("已取消".into());
+                break;
+            }
+            let mut rel = ent.rel.clone();
+            let typeflag = if ent.is_dir { b'5' } else { b'0' };
+            if ent.is_dir && !rel.ends_with('/') {
+                rel.push('/');
+            }
+            // GNU 长文件名扩展，支持深层目录超过 100 字节的情况
+            if rel.len() > 100 {
+                let mut long = rel.clone();
+                long.push('\0');
+                let lh = build_tar_header("././@LongLink", b'L', long.len() as u64, 0o644, ent.mtime);
+                channel_send_tar(&mut channel, &lh).await?;
+                channel_send_tar(&mut channel, long.as_bytes()).await?;
+                let pad = (512 - (long.len() % 512)) % 512;
+                if pad > 0 {
+                    channel_send_tar(&mut channel, &vec![0u8; pad]).await?;
+                }
+            }
+            let header = build_tar_header(
+                &rel,
+                typeflag,
+                if ent.is_dir { 0 } else { ent.size },
+                ent.mode,
+                ent.mtime,
+            );
+            channel_send_tar(&mut channel, &header).await?;
+            if !ent.is_dir {
+                let mut f = tokio::fs::File::open(&ent.path)
+                    .await
+                    .map_err(|e| format!("打开本地文件 {} 失败：{e}", ent.path.display()))?;
+                let mut buf = vec![0u8; 128 * 1024];
+                let mut written: u64 = 0;
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        aborted = Some("已取消".into());
+                        break;
+                    }
+                    let n = f
+                        .read(&mut buf)
+                        .await
+                        .map_err(|e| format!("读取本地文件失败：{e}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    channel_send_tar(&mut channel, &buf[..n]).await?;
+                    written += n as u64;
+                    sent += n as u64;
+                    if last.elapsed() > Duration::from_millis(150) {
+                        emit(
+                            &app,
+                            TransferProgress {
+                                transfer_id: transfer_id.clone(),
+                                name: name.clone(),
+                                transferred: sent,
+                                total,
+                                state: "running".into(),
+                                message: "tar 流式上传".into(),
+                            },
+                        );
+                        last = Instant::now();
+                    }
+                }
+                if aborted.is_some() {
+                    break;
+                }
+                let pad = (512 - (written % 512) as usize % 512) % 512;
+                if pad > 0 {
+                    channel_send_tar(&mut channel, &vec![0u8; pad]).await?;
+                }
+            }
+        }
+        if let Some(e) = aborted {
+            let _ = channel.close().await;
+            return Err(e);
+        }
+        // 归档结束：两个全零块
+        channel_send_tar(&mut channel, &vec![0u8; 1024]).await?;
+        let _ = channel.eof().await;
+
+        let mut stderr = Vec::new();
+        let mut exit: i32 = -1;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = channel.close().await;
+                return Err("已取消".into());
+            }
+            match tokio::time::timeout(Duration::from_millis(250), channel.wait()).await {
+                Ok(Some(ChannelMsg::ExtendedData { data, .. })) => stderr.extend_from_slice(&data),
+                Ok(Some(ChannelMsg::Data { data })) => stderr.extend_from_slice(&data),
+                Ok(Some(ChannelMsg::ExitStatus { exit_status })) => exit = exit_status as i32,
+                Ok(Some(ChannelMsg::Eof)) => {}
+                Ok(Some(ChannelMsg::Close) | None) => break,
+                Ok(Some(_)) => {}
+                Err(_) => {}
+            }
+        }
+        let _ = channel.close().await;
+        if exit != 0 {
+            return Err(format!(
+                "远端解包失败（exit {exit}）：{}",
+                String::from_utf8_lossy(&stderr).trim()
+            ));
+        }
+        Ok(sent)
+    }
+    .await;
+    fs_state.cancels.lock().unwrap().remove(&transfer_id);
+    match &result {
+        Ok(done) => emit(
+            &app,
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                name: name.clone(),
+                transferred: *done,
+                total: *done,
+                state: "done".into(),
+                message: remote_dir.clone(),
+            },
+        ),
+        Err(e) => emit(
+            &app,
+            TransferProgress {
+                transfer_id: transfer_id.clone(),
+                name: name.clone(),
+                transferred: 0,
+                total: 0,
+                state: if e.contains("已取消") { "cancelled" } else { "error" }.into(),
+                message: e.to_string(),
+            },
+        ),
+    }
+    result
 }
 
 /// 批量探测本地路径是否已存在，供前端在下载前一次性询问覆盖策略

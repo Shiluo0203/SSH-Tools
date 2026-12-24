@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use aes::cipher::{BlockDecryptMut, KeyInit};
+use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyInit};
 use aes::Aes128;
 use base64::Engine as _;
 use generic_array::GenericArray;
@@ -73,6 +73,77 @@ fn dpapi_unprotect(blob: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(not(target_os = "windows"))]
 fn dpapi_unprotect(_blob: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, String> {
     Err("非 Windows 环境，不支持 DPAPI".into())
+}
+
+#[cfg(target_os = "windows")]
+fn dpapi_protect(blob: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+    use windows::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    let make_blob = |data: &[u8]| CRYPT_INTEGER_BLOB {
+        cbData: data.len() as _,
+        pbData: data.as_ptr() as *mut _,
+    };
+    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    unsafe {
+        let ok = CryptProtectData(
+            &make_blob(blob),
+            None,
+            Some(&make_blob(entropy)),
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        );
+        if ok.is_err() || out.pbData.is_null() || out.cbData == 0 {
+            return Err("CryptProtectData 失败".into());
+        }
+        Ok(std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec())
+    }
+}
+
+fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
+    let mut buf = vec![0u8; len];
+    getrandom::getrandom(&mut buf).map_err(|e| format!("生成随机数失败：{e}"))?;
+    Ok(buf)
+}
+
+/// 首次加密时创建主密钥：Windows 用 DPAPI 保护，Unix 用 0600 权限文件
+fn ensure_master_key() -> Result<[u8; KEY_BYTES], String> {
+    if let Some(key) = load_master_key() {
+        return Ok(key);
+    }
+    let path = default_key_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建密钥目录失败：{e}"))?;
+    }
+    let key_vec = random_bytes(KEY_BYTES)?;
+    let mut key = [0u8; KEY_BYTES];
+    key.copy_from_slice(&key_vec);
+
+    #[cfg(target_os = "windows")]
+    let raw = {
+        let protected = dpapi_protect(&key, ENTROPY)?;
+        let mut out = Vec::with_capacity(MAGIC_DPAPI.len() + protected.len());
+        out.extend_from_slice(MAGIC_DPAPI);
+        out.extend_from_slice(&protected);
+        out
+    };
+    #[cfg(not(target_os = "windows"))]
+    let raw = {
+        let mut out = Vec::with_capacity(MAGIC_RAW.len() + key.len());
+        out.extend_from_slice(MAGIC_RAW);
+        out.extend_from_slice(&key);
+        out
+    };
+
+    std::fs::write(&path, &raw).map_err(|e| format!("保存主密钥失败：{e}"))?;
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(key)
 }
 
 // ===== 主密钥 =====
@@ -181,10 +252,67 @@ fn fernet_decrypt(key_bytes: &[u8; KEY_BYTES], token_b64: &str) -> Result<Vec<u8
     Ok(plain)
 }
 
+// ===== Fernet 加密 =====
+
+fn fernet_encrypt(key_bytes: &[u8; KEY_BYTES], plain: &[u8]) -> Result<String, String> {
+    let iv_vec = random_bytes(IV_LEN)?;
+    let iv: [u8; IV_LEN] = iv_vec.try_into().map_err(|_| "IV 长度非法".to_string())?;
+    let mut data = plain.to_vec();
+    let pad = 16 - (data.len() % 16);
+    data.extend(std::iter::repeat(pad as u8).take(pad));
+
+    let mut aes = Aes128::new_from_slice(&key_bytes[16..])
+        .map_err(|_| "AES key 长度非法".to_string())?;
+    let mut prev = iv;
+    let mut ct: Vec<u8> = Vec::with_capacity(data.len());
+    for chunk in data.chunks(16) {
+        let mut block: [u8; 16] = chunk.try_into().map_err(|_| "明文分块非法".to_string())?;
+        for i in 0..16 {
+            block[i] ^= prev[i];
+        }
+        {
+            let ga = GenericArray::from_mut_slice(&mut block);
+            aes.encrypt_block_mut(ga);
+        }
+        ct.extend_from_slice(&block);
+        prev = block;
+    }
+
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut token = Vec::with_capacity(1 + 8 + IV_LEN + ct.len() + HMAC_LEN);
+    token.push(0x80);
+    token.extend_from_slice(&ts.to_be_bytes());
+    token.extend_from_slice(&iv);
+    token.extend_from_slice(&ct);
+
+    let mut mac = <Hmac<Sha256> as hmac::Mac>::new_from_slice(&key_bytes[..16])
+        .map_err(|e| format!("HMAC key: {e}"))?;
+    mac.update(&token);
+    token.extend_from_slice(&mac.finalize().into_bytes());
+    Ok(base64::engine::general_purpose::URL_SAFE.encode(token))
+}
+
 // ===== 对外接口 =====
 
 pub fn is_encrypted(text: &str) -> bool {
     !text.is_empty() && text.starts_with(PREFIX)
+}
+
+/// 写入数据库前的凭据加密；空串和已加密内容原样返回
+pub fn encrypt(text: &str) -> String {
+    if text.is_empty() || is_encrypted(text) {
+        return text.to_string();
+    }
+    match ensure_master_key().and_then(|key| fernet_encrypt(&key, text.as_bytes())) {
+        Ok(token) => format!("{PREFIX}{token}"),
+        Err(e) => {
+            eprintln!("[secrets] 凭据加密失败，暂以明文保存: {e}");
+            text.to_string()
+        }
+    }
 }
 
 pub fn decrypt(text: &str) -> Option<String> {
@@ -227,5 +355,12 @@ mod tests {
     fn recognizes_prefix() {
         assert!(is_encrypted("enc:v1:abc"));
         assert!(!is_encrypted("hunter2"));
+    }
+    #[test]
+    fn fernet_roundtrip() {
+        let key = [7u8; KEY_BYTES];
+        let token = fernet_encrypt(&key, "SshTest!2026中文".as_bytes()).unwrap();
+        let plain = fernet_decrypt(&key, &token).unwrap();
+        assert_eq!(String::from_utf8(plain).unwrap(), "SshTest!2026中文");
     }
 }

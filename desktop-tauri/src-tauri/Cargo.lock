@@ -4446,7 +4446,7 @@ dependencies = [
 
 [[package]]
 name = "sshtools"
-version = "0.3.52"
+version = "0.3.53"
 dependencies = [
  "aes 0.8.4",
  "arboard",
@@ -4455,6 +4455,7 @@ dependencies = [
  "cipher 0.4.4",
  "dirs",
  "generic-array",
+ "getrandom 0.2.17",
  "hmac 0.12.1",
  "rumqttc",
  "rusqlite",

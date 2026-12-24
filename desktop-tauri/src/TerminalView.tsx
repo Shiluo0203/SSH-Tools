@@ -75,9 +75,37 @@ export default function TerminalView({
   startupCommandsRef.current = startupCommands ?? "";
   const [reconnecting, setReconnecting] = useState(false);
   const [zoomHint, setZoomHint] = useState<string | null>(null);
+  const [broadcastOn, setBroadcastOn] = useState(false);
+  const broadcastRef = useRef(false);
   const initialFontSize = useRef(loadFontSize()).current;
   const zoomTimerRef = useRef<number | null>(null);
   const selectionBeforeMenuRef = useRef("");
+
+  // 终端广播：一次键入同步到工作区里所有已打开的终端（主控 + 各子板同时执行）
+  useEffect(() => {
+    const apply = (on: boolean) => {
+      broadcastRef.current = on;
+      setBroadcastOn(on);
+    };
+    if (typeof (window as any).__sshtoolsBroadcast === "boolean") {
+      apply((window as any).__sshtoolsBroadcast);
+    }
+    const onToggle = (e: Event) => apply(!!(e as CustomEvent).detail?.on);
+    const onBroadcastData = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      if (!broadcastRef.current || !d || d.from === sessionId || typeof d.data !== "string") return;
+      if (termRef.current && termRef.current.buffer.active.viewportY < termRef.current.buffer.active.baseY) {
+        termRef.current.scrollToBottom();
+      }
+      invoke("ssh_write", { sessionId, data: d.data }).catch(() => {});
+    };
+    window.addEventListener("sshtools:broadcast", onToggle);
+    window.addEventListener("sshtools:broadcast-data", onBroadcastData);
+    return () => {
+      window.removeEventListener("sshtools:broadcast", onToggle);
+      window.removeEventListener("sshtools:broadcast-data", onBroadcastData);
+    };
+  }, [sessionId]);
 
   const stamp = (d: Date) => {
     const p = (n: number) => String(n).padStart(2, "0");
@@ -485,6 +513,13 @@ export default function TerminalView({
         term.scrollToBottom();
       }
       invoke("ssh_write", { sessionId, data }).catch(() => {});
+      if (broadcastRef.current) {
+        window.dispatchEvent(
+          new CustomEvent("sshtools:broadcast-data", {
+            detail: { from: sessionId, data },
+          })
+        );
+      }
     });
     const resizeSub = term.onResize(({ cols, rows }) => {
       if (connected) invoke("ssh_resize", { sessionId, cols, rows }).catch(() => {});
@@ -628,6 +663,11 @@ export default function TerminalView({
         </div>
       )}
       {active && zoomHint && <div className="term-zoom-hint">{zoomHint}</div>}
+      {active && broadcastOn && (
+        <div className="term-broadcast-badge" title="广播模式：键入内容会同步发送到其它已打开的终端">
+          广播中
+        </div>
+      )}
       {active && closedInfo && (
         <div className="term-disconnected" role="button" tabIndex={0} onClick={() => reconnectRef.current?.()} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") reconnectRef.current?.(); }}>
           <div className="td-title">

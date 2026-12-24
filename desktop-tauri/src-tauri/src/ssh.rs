@@ -121,7 +121,9 @@ async fn authenticate(
 ) -> Result<SshHandle, String> {
     match host.auth_type.as_str() {
         "private_key" => {
-            let pem = load_private_key(&host.private_key)?;
+            let key_raw = secrets::decrypt(&host.private_key)
+                .unwrap_or_else(|| host.private_key.clone());
+            let pem = load_private_key(&key_raw)?;
             let pass = secrets::resolve_password(&host.passphrase).filter(|p| !p.is_empty());
             let key = decode_secret_key(&pem, pass.as_deref())
                 .map_err(|e| format!("解析私钥失败：{e}"))?;
@@ -336,26 +338,39 @@ pub async fn open_session(
     let (tx, mut rx) = mpsc::unbounded_channel::<SessionCmd>();
 
     let token = uuid_like();
-    state
-        .sessions
-        .lock()
-        .unwrap()
-        .insert(session_id.clone(), (tx, token.clone()));
+    {
+        let mut map = state.sessions.lock().unwrap();
+        // 同会话重连：先关掉旧 channel，旧任务因 token 不再匹配不会误发断开事件
+        if let Some((old_tx, _)) = map.remove(&session_id) {
+            let _ = old_tx.send(SessionCmd::Close);
+        }
+        map.insert(session_id.clone(), (tx, token.clone()));
+    }
 
     let sid = session_id.clone();
     let slot_token = token.clone();
     let sessions = state.sessions.clone();
     tokio::spawn(async move {
         let b64 = base64::engine::general_purpose::STANDARD;
+        let is_current = |sessions: &Arc<StdMutex<HashMap<String, SessionSlot>>>| {
+            sessions
+                .lock()
+                .unwrap()
+                .get(&sid)
+                .map(|(_, t)| t == &slot_token)
+                .unwrap_or(false)
+        };
         loop {
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     Some(SessionCmd::Data(bytes)) => {
                         if let Err(e) = channel.data(bytes.as_slice()).await {
-                            let _ = app.emit("ssh:closed", ClosedPayload {
-                                session_id: sid.clone(),
-                                reason: format!("SSH 连接已断开：{e}"),
-                            });
+                            if is_current(&sessions) {
+                                let _ = app.emit("ssh:closed", ClosedPayload {
+                                    session_id: sid.clone(),
+                                    reason: format!("SSH 连接已断开：{e}"),
+                                });
+                            }
                             break;
                         }
                     }
@@ -369,6 +384,10 @@ pub async fn open_session(
                 },
                 msg = channel.wait() => match msg {
                     Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        // epoch 栅栏：重连后旧 channel 的迟到数据直接丢弃
+                        if !is_current(&sessions) {
+                            break;
+                        }
                         let payload = DataPayload {
                             session_id: sid.clone(),
                             data: b64.encode(&data),
@@ -376,17 +395,21 @@ pub async fn open_session(
                         let _ = app.emit("ssh:data", payload);
                     }
                     Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
-                        let _ = app.emit("ssh:closed", ClosedPayload {
-                            session_id: sid.clone(),
-                            reason: "SSH 连接已断开（网络中断或远端关闭）".into(),
-                        });
+                        if is_current(&sessions) {
+                            let _ = app.emit("ssh:closed", ClosedPayload {
+                                session_id: sid.clone(),
+                                reason: "SSH 连接已断开（网络中断或远端关闭）".into(),
+                            });
+                        }
                         break;
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
-                        let _ = app.emit("ssh:closed", ClosedPayload {
-                            session_id: sid.clone(),
-                            reason: format!("远程进程退出（code {exit_status}）"),
-                        });
+                        if is_current(&sessions) {
+                            let _ = app.emit("ssh:closed", ClosedPayload {
+                                session_id: sid.clone(),
+                                reason: format!("远程进程退出（code {exit_status}）"),
+                            });
+                        }
                         break;
                     }
                     _ => {}
@@ -571,6 +594,7 @@ pub async fn test_connection(
         private_key,
         passphrase,
         jump_chain,
+        routes: String::new(),
         startup_commands: String::new(),
     };
     // 编辑已保存主机时密码框留空，测试连接要沿用库里已保存的凭据

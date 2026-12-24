@@ -113,20 +113,44 @@ export default function SftpView({
     });
   }
 
+  async function uploadDirTar(localDir: string, remoteDir: string) {
+    const id = `uptar-${Date.now()}-${++seq.current}`;
+    register(id, baseName(localDir), "up");
+    await invoke("sftp_upload_tar", {
+      hostId,
+      localDir,
+      remoteDir,
+      transferId: id,
+    });
+  }
+
   async function uploadLocalPath(localPath: string, remoteDir: string): Promise<number> {
     const clean = normLocal(localPath);
-    let list: FsEntry[];
+    const target = joinRemote(remoteDir, baseName(clean));
+    let isDir = false;
     try {
-      list = await invoke<FsEntry[]>("local_list", { path: clean });
+      await invoke<FsEntry[]>("local_list", { path: clean });
+      isDir = true;
     } catch {
+      isDir = false;
+    }
+    if (!isDir) {
       await uploadFile(clean, remoteDir);
       return 1;
     }
-    const target = joinRemote(remoteDir, baseName(clean));
+    // 目录优先走 tar 流式上传：单通道打包回传远端解包，避免逐文件 SFTP 往返；
+    // 远端没有 tar 或长路径失败时回退到逐文件递归上传。
+    try {
+      await uploadDirTar(clean, target);
+      return 1;
+    } catch (err) {
+      onToast(`目录流式上传失败，回退逐文件上传：${err}`, false);
+    }
     await invoke("sftp_mkdir", { hostId, path: target }).catch(() => {
       /* 目录已存在时忽略 */
     });
     let count = 0;
+    const list = await invoke<FsEntry[]>("local_list", { path: clean });
     for (const e of list) {
       if (e.isSymlink) continue;
       if (e.isDir) count += await uploadLocalPath(e.path, target);
@@ -252,8 +276,19 @@ export default function SftpView({
     }
   }
 
-  /** 弹出一次询问，选择结果对本次全部文件生效 */
-  function askConflictPolicy(items: DownloadJob[]): Promise<DownloadPolicy> {
+  async function downloadDirTar(entry: FsEntry, localDir: string) {
+    const id = `downtar-${Date.now()}-${++seq.current}`;
+    register(id, entry.name, "down");
+    return invoke<number>("sftp_download_tar", {
+      hostId,
+      remoteDir: entry.path,
+      localDir,
+      transferId: id,
+    });
+  }
+
+  /** 批量探测本地路径是否已存在，供前端在下载前一次性询问覆盖策略 */
+  function askConflictPolicy(items: Array<{ name: string }>): Promise<DownloadPolicy> {
     return new Promise((resolve) => {
       setConflict({
         count: items.length,
@@ -266,7 +301,7 @@ export default function SftpView({
     });
   }
 
-  /** 并发池：N 路同时拉，单路失败不影响其他文件 */
+  /** 多文件/目录并发池：N 路同时拉，单路失败不影响其他文件 */
   async function runDownloadJobs(
     jobs: DownloadJob[],
     policy: DownloadPolicy,
@@ -333,39 +368,92 @@ export default function SftpView({
     setBusy(true);
     onToast("正在整理下载清单…");
     try {
-      const jobs: DownloadJob[] = [];
-      for (const e of entries) {
-        // 文件直接落在用户选择的目录；只有文件夹才保留它自己的目录层级。
-        const base = downloadBaseDir(dir, e);
-        await collectJobs(e, base, jobs);
+      const dirEntries = entries.filter((e) => e.isDir);
+      const fileEntries = entries.filter((e) => !e.isDir);
+      let dirOk = 0;
+      let dirSkip = 0;
+      let dirFail = 0;
+      if (dirEntries.length) {
+        // 目录走远端 tar 流式回传：整目录单通道，避免逐文件 SFTP 往返
+        const targets = dirEntries.map((e) => joinLocal(dir, e.name));
+        const exists = await invoke<boolean[]>("local_exists", { paths: targets });
+        const conflicts = dirEntries.filter((_, i) => exists[i]);
+        const policy: DownloadPolicy = conflicts.length
+          ? await askConflictPolicy(conflicts)
+          : "overwrite";
+        for (let i = 0; i < dirEntries.length; i++) {
+          const e = dirEntries[i];
+          let target = targets[i];
+          if (exists[i]) {
+            if (policy === "skip") {
+              dirSkip += 1;
+              continue;
+            }
+            if (policy === "rename") {
+              for (let n = 1; n < 1000; n++) {
+                const cand = `${target} (${n})`;
+                const hit = await invoke<boolean[]>("local_exists", { paths: [cand] });
+                if (!hit[0]) {
+                  target = cand;
+                  break;
+                }
+              }
+            }
+          }
+          try {
+            await downloadDirTar(e, target);
+            dirOk += 1;
+          } catch (err: any) {
+            dirFail += 1;
+            onToast(`下载目录 ${e.name} 失败：${err}`, false);
+          }
+        }
       }
-      if (!jobs.length) {
+
+      let fileResult = { ok: 0, skip: 0, fail: 0 };
+      if (fileEntries.length) {
+        onToast("正在整理下载清单…");
+        const jobs: DownloadJob[] = [];
+        for (const e of fileEntries) {
+          // 文件直接落在用户选择的目录；只有文件夹才保留它自己的目录层级。
+          const base = downloadBaseDir(dir, e);
+          await collectJobs(e, base, jobs);
+        }
+        if (!jobs.length) {
+          /* 没有文件需要传输 */
+        } else {
+          // 一次性查出哪些本地路径已存在，再让用户选处理方式
+          const exists = await invoke<boolean[]>("local_exists", {
+            paths: jobs.map((j) => j.localPath),
+          });
+          const conflicts = jobs.filter((_, i) => exists[i]);
+          const policy: DownloadPolicy = conflicts.length
+            ? await askConflictPolicy(conflicts)
+            : "overwrite";
+          const conflicted = new Set(conflicts.map((j) => j.localPath));
+
+          onToast(
+            `开始下载 ${jobs.length} 个文件（${Math.min(DOWNLOAD_PARALLEL, jobs.length)} 路并发）…`
+          );
+          fileResult = await runDownloadJobs(jobs, policy, conflicted);
+        }
+      }
+
+      const ok = dirOk + fileResult.ok;
+      const skip = dirSkip + fileResult.skip;
+      const fail = dirFail + fileResult.fail;
+      if (!ok && !skip && !fail) {
         onToast("所选内容里没有可下载的文件");
         return;
       }
-
-      // 一次性查出哪些本地路径已存在，再让用户选处理方式
-      const exists = await invoke<boolean[]>("local_exists", {
-        paths: jobs.map((j) => j.localPath),
-      });
-      const conflicts = jobs.filter((_, i) => exists[i]);
-      const policy: DownloadPolicy = conflicts.length
-        ? await askConflictPolicy(conflicts)
-        : "overwrite";
-      const conflicted = new Set(conflicts.map((j) => j.localPath));
-
-      onToast(
-        `开始下载 ${jobs.length} 个文件（${Math.min(DOWNLOAD_PARALLEL, jobs.length)} 路并发）…`
-      );
-      const r = await runDownloadJobs(jobs, policy, conflicted);
-      if (r.fail === 0) {
+      if (fail === 0) {
         onToast(
-          r.skip
-            ? `已下载 ${r.ok} 个文件，跳过 ${r.skip} 个同名文件`
-            : `已下载 ${r.ok} 个文件`
+          skip
+            ? `已下载 ${ok} 项，跳过 ${skip} 个同名项`
+            : `已下载 ${ok} 项`
         );
       } else {
-        onToast(`下载完成：成功 ${r.ok}，跳过 ${r.skip}，失败 ${r.fail}`, false);
+        onToast(`下载完成：成功 ${ok}，跳过 ${skip}，失败 ${fail}`, false);
       }
     } catch (err: any) {
       onToast(`下载失败：${err}`, false);

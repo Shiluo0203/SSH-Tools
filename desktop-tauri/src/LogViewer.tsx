@@ -7,6 +7,8 @@ import CtxIcon from "./CtxIcon";
 type Level = "ERROR" | "WARN" | "INFO" | "DEBUG" | "OTHER";
 
 const LEVELS: Level[] = ["ERROR", "WARN", "INFO", "DEBUG", "OTHER"];
+const OFFLINE_LINES = 2000;
+const MINIMAP_BUCKETS = 60;
 
 function detectLevel(line: string): Level {
   if (/\b(FATAL|CRITICAL|ERROR|ERR|FAIL(ED)?|PANIC)\b/i.test(line)) return "ERROR";
@@ -22,6 +24,30 @@ function escapeRegex(s: string) {
 
 function isArchivePath(p: string) {
   return /\.(?:tar\.gz|tgz|tar\.bz2|tbz2?|tar\.xz|txz|gz|bz2|xz|zst|zip|jar|war|7z|rar|tar)$/i.test(p);
+}
+
+/** 提取行内可解析的 JSON 对象/数组（兼容带时间戳前缀的日志） */
+function parseJsonFromLine(line: string): unknown | null {
+  const t = line.trim();
+  if (!t) return null;
+  const candidates: string[] = [];
+  if ((t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]"))) {
+    candidates.push(t);
+  } else {
+    const objStart = t.indexOf("{");
+    if (objStart >= 0 && t.endsWith("}")) candidates.push(t.slice(objStart));
+    const arrStart = t.indexOf("[");
+    if (arrStart >= 0 && t.endsWith("]")) candidates.push(t.slice(arrStart));
+  }
+  for (const c of candidates) {
+    try {
+      const parsed = JSON.parse(c);
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch {
+      /* not json */
+    }
+  }
+  return null;
 }
 
 /** 日志行内联语义高亮：只标记级别、IP、关键键值字段和链接，不刷时间戳/耗时/行号 */
@@ -58,14 +84,79 @@ function renderLogLine(line: string): ReactNode {
   return out;
 }
 
-export default function LogViewer({
+function LogRow({
+  line,
+  index,
+  level,
+  wrap,
+}: {
+  line: string;
+  index: number;
+  level: Level;
+  wrap: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const json = useMemo(() => parseJsonFromLine(line), [line]);
+  return (
+    <div className={"log-line " + level.toLowerCase() + (wrap ? " wrap" : "")}>
+      <span className="log-gutter">{index + 1}</span>
+      <div className="log-row-main">
+        <span className={"log-text" + (wrap ? " wrap" : "")}>
+          {renderLogLine(line)}
+          {json != null && (
+            <button
+              className={"log-json-btn" + (expanded ? " on" : "")}
+              title="展开/收起这一行里的 JSON"
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? "收起 JSON" : "展开 JSON"}
+            </button>
+          )}
+        </span>
+        {json != null && expanded && (
+          <pre className="log-json-block">{JSON.stringify(json, null, 2)}</pre>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function cacheKey(hostId: number, p: string) {
+  return `sshtools.logcache.v1.${hostId}.${p}`;
+}
+
+function saveOfflineCache(hostId: number, p: string, text: string) {
+  try {
+    const lines = text.split(/\r?\n/);
+    const tail = lines.slice(-OFFLINE_LINES).join("\n");
+    if (tail.length > 900_000) return;
+    localStorage.setItem(cacheKey(hostId, p), JSON.stringify({ ts: Date.now(), text: tail }));
+  } catch {
+    /* 缓存失败不影响实时日志 */
+  }
+}
+
+function loadOfflineCache(hostId: number, p: string): string {
+  try {
+    const raw = localStorage.getItem(cacheKey(hostId, p));
+    if (!raw) return "";
+    const obj = JSON.parse(raw);
+    return typeof obj?.text === "string" ? obj.text : "";
+  } catch {
+    return "";
+  }
+}
+
+function LogPane({
   hostId,
   hostName,
   onToast,
+  toolbarExtra,
 }: {
   hostId: number;
   hostName: string;
   onToast: (text: string, ok?: boolean) => void;
+  toolbarExtra?: ReactNode;
 }) {
   const storeKey = `sshtools.logdir.v2.${hostId}`;
   const savedDir = (() => {
@@ -82,6 +173,7 @@ export default function LogViewer({
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
+  const [offline, setOffline] = useState(false);
   const [follow, setFollow] = useState(true);
   const [lines, setLines] = useState(500);
   const [levels, setLevels] = useState<Set<Level>>(new Set(LEVELS));
@@ -89,7 +181,29 @@ export default function LogViewer({
   const [useRegex, setUseRegex] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
   const [wrap, setWrap] = useState(true);
+  const [pendingNew, setPendingNew] = useState(0);
+  const [loadedOnce, setLoadedOnce] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const latestRef = useRef("");
+  const atBottomRef = useRef(true);
+  const tailBusyRef = useRef(false);
+  const reqSeqRef = useRef(0);
+  const followRef = useRef(follow);
+  const autoScrollRef = useRef(autoScroll);
+  const rootRef = useRef(root);
+  const datesRef = useRef(dates);
+  const curDateRef = useRef(curDate);
+  const selectedRef = useRef(selected);
+  const dirRef = useRef(dir);
+  const tickRef = useRef(0);
+
+  followRef.current = follow;
+  autoScrollRef.current = autoScroll;
+  rootRef.current = root;
+  datesRef.current = dates;
+  curDateRef.current = curDate;
+  selectedRef.current = selected;
+  dirRef.current = dir;
 
   async function tryList(p: string): Promise<boolean> {
     try {
@@ -106,6 +220,8 @@ export default function LogViewer({
           "";
         setSelected(preferred);
         setContent("");
+        setPendingNew(0);
+        latestRef.current = "";
       }
       return true;
     } catch {
@@ -165,24 +281,103 @@ export default function LogViewer({
     else await listDir(base);
   }
 
+  /** 自动跟随最新日期：有新的日期目录出现且当前正看最新一天时自动切过去 */
+  async function refreshLatestDate() {
+    const base = rootRef.current || dirRef.current;
+    if (!base || !followRef.current) return;
+    try {
+      const list = await invoke<FsEntry[]>("sftp_list", { hostId, path: base });
+      const names = list
+        .filter((e) => e.isDir && /^\d{4}-\d{2}-\d{2}$/.test(e.name))
+        .map((e) => e.name)
+        .sort()
+        .reverse();
+      const old = datesRef.current;
+      if (names.length && names[0] !== old[0] && curDateRef.current === old[0]) {
+        setDates(names);
+        setCurDate(names[0]);
+        await listDir(joinPath(base, names[0]));
+      } else if (names.length && JSON.stringify(names) !== JSON.stringify(old)) {
+        setDates(names);
+      }
+    } catch {
+      /* 目录刷新失败保留上次列表 */
+    }
+  }
+
   /** 刷新：重新列目录并重新读取当前文件 */
   async function refreshDir() {
     const p = dir || root || dirInput.trim();
     const ok = await listDir(p);
-    if (ok && selected) tail(selected);
+    if (ok && selected) tail(selected, "manual");
   }
 
-  async function tail(p: string) {
+  /** mode: initial 切换文件/首次加载；manual 手动刷新；auto 定时跟随 */
+  async function tail(p: string, mode: "initial" | "manual" | "auto" = "auto") {
     if (!p) return;
-    setLoading(true);
-    setErr("");
+    if (mode === "auto" && tailBusyRef.current) return;
+    const seq = ++reqSeqRef.current;
+    tailBusyRef.current = true;
+    if (mode !== "auto") setLoading(true);
     try {
       const text = await invoke<string>("log_tail", { hostId, path: p, lines });
-      setContent(text);
+      if (seq !== reqSeqRef.current) return;
+      if (selectedRef.current && p !== selectedRef.current) return;
+      setErr("");
+      setOffline(false);
+      saveOfflineCache(hostId, p, text);
+      const prev = latestRef.current;
+      if (mode === "initial") {
+        latestRef.current = text;
+        setContent(text);
+        setPendingNew(0);
+        atBottomRef.current = true;
+        setLoadedOnce(true);
+        return;
+      }
+      if (text === prev) return;
+      if (mode === "manual") {
+        latestRef.current = text;
+        setContent(text);
+        setPendingNew(0);
+        atBottomRef.current = true;
+        window.requestAnimationFrame(() => {
+          if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+        });
+        return;
+      }
+      // 定时跟随：用户正看底部则直接刷新，向上翻历史时保持画面不动并显示新日志胶囊
+      const atBottom = atBottomRef.current;
+      if (atBottom && autoScrollRef.current) {
+        latestRef.current = text;
+        setContent(text);
+        setPendingNew(0);
+      } else {
+        const prevLines = prev ? prev.split(/\r?\n/).length : 0;
+        const newLines = text.split(/\r?\n/).length;
+        const added = Math.max(0, newLines - prevLines);
+        latestRef.current = text;
+        if (added > 0) setPendingNew((n) => n + added);
+      }
     } catch (e: any) {
-      setErr(String(e));
+      if (seq !== reqSeqRef.current) return;
+      const cached = loadOfflineCache(hostId, p);
+      if (cached) {
+        setOffline(true);
+        setErr("");
+        if (!latestRef.current && !content) {
+          latestRef.current = cached;
+          setContent(cached);
+          setLoadedOnce(true);
+        }
+      } else if (!latestRef.current) {
+        setErr(String(e));
+      } else {
+        setOffline(true);
+      }
     } finally {
-      setLoading(false);
+      tailBusyRef.current = false;
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }
 
@@ -213,7 +408,8 @@ export default function LogViewer({
   }, [hostId]);
 
   useEffect(() => {
-    tail(selected);
+    if (!selected) return;
+    tail(selected, "initial");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, lines]);
 
@@ -224,7 +420,11 @@ export default function LogViewer({
 
   useEffect(() => {
     if (!follow || !selected) return;
-    const t = window.setInterval(() => tail(selected), 3000);
+    const t = window.setInterval(() => {
+      tickRef.current += 1;
+      if (tickRef.current % 5 === 0) void refreshLatestDate();
+      tail(selected, "auto");
+    }, 3000);
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [follow, selected, lines]);
@@ -239,21 +439,59 @@ export default function LogViewer({
     }
   }, [keyword, useRegex]);
 
-  const parsed = useMemo(() => {
+  const allRows = useMemo(() => {
     const rows = content.split(/\r?\n/);
     return rows
       .map((line, i) => ({ i, line, level: detectLevel(line) }))
       .filter((r) => levels.has(r.level))
       .filter((r) => (matcher ? matcher.test(r.line) : true));
   }, [content, levels, matcher]);
+  const visible = allRows;
 
-  const visible = parsed;
+  const minimap = useMemo(() => {
+    const buckets = new Array<"" | "match" | "warn" | "err">(MINIMAP_BUCKETS).fill("");
+    if (!content) return buckets;
+    const raw = content.split(/\r?\n/);
+    const rank = { "": 0, match: 1, warn: 2, err: 3 };
+    raw.forEach((line, idx) => {
+      const b = Math.min(MINIMAP_BUCKETS - 1, Math.floor((idx / Math.max(1, raw.length)) * MINIMAP_BUCKETS));
+      const lv = detectLevel(line);
+      let mark: "" | "match" | "warn" | "err" = "";
+      if (lv === "ERROR") mark = "err";
+      else if (lv === "WARN") mark = "warn";
+      else if (matcher && matcher.test(line)) mark = "match";
+      if (rank[mark] > rank[buckets[b]]) buckets[b] = mark;
+    });
+    return buckets;
+  }, [content, matcher]);
 
   useEffect(() => {
-    if (autoScroll && bodyRef.current) {
+    if (autoScroll && atBottomRef.current && bodyRef.current) {
       bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     }
   }, [content, autoScroll, visible.length]);
+
+  const onBodyScroll = () => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
+    atBottomRef.current = near;
+    if (near && pendingNew) {
+      latestRef.current = latestRef.current;
+      setPendingNew(0);
+    }
+  };
+
+  const jumpToLatest = () => {
+    const text = latestRef.current;
+    setContent(text);
+    setPendingNew(0);
+    setAutoScroll(true);
+    atBottomRef.current = true;
+    window.requestAnimationFrame(() => {
+      if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+    });
+  };
 
   const toggleLevel = (l: Level) => {
     setLevels((prev) => {
@@ -314,7 +552,7 @@ export default function LogViewer({
             <select
               className="logv-select logv-date"
               value={curDate}
-              title="切换 logs 下的日期目录"
+              title="切换 logs 下的日期目录（跟随最新日期）"
               onChange={(e) => pickDate(e.target.value)}
             >
               {dates.map((d) => (
@@ -354,11 +592,12 @@ export default function LogViewer({
               {selected ? selected.split("/").pop() : "选择日志文件"}
             </span>
             {archive && <span className="logv-arch">压缩预览</span>}
+            {offline && <span className="logv-arch logv-offline" title="连接失败，显示最近一次成功读取的日志快照">离线缓存</span>}
             <span className="logv-meta">{formatSize(totalSize)}</span>
           </div>
           <label
             className={"logv-chk" + (archive ? " disabled" : "")}
-            title={archive ? "压缩文件为静态预览，不自动跟随" : "每 3 秒自动跟随"}
+            title={archive ? "压缩文件为静态预览，不自动跟随" : "每 3 秒自动跟随；滚动查看历史时保留画面，出现新日志提示"}
           >
             <input
               type="checkbox"
@@ -378,7 +617,7 @@ export default function LogViewer({
             <option value={500}>500 行</option>
             <option value={2000}>2000 行</option>
           </select>
-          <button className="logv-icon" title="刷新日志" onClick={() => tail(selected)}>
+          <button className="logv-icon" title="刷新日志" onClick={() => tail(selected, "manual")}>
             <CtxIcon name="refresh" />
           </button>
           <button
@@ -427,6 +666,7 @@ export default function LogViewer({
           >
             {visible.length}/{content ? content.split(/\r?\n/).length : 0}
           </span>
+          {toolbarExtra}
         </div>
 
         {err && <div className="fp-tip err">{err}</div>}
@@ -434,19 +674,115 @@ export default function LogViewer({
           <div className="fp-tip err">正则表达式无效</div>
         )}
 
-        <div className="logv-body" ref={bodyRef}>
-          {loading && !content && <div className="fp-tip">读取中…</div>}
-          {!loading && !err && visible.length === 0 && (
-            <div className="fp-tip">{content ? "当前过滤条件下没有匹配行" : "暂无内容"}</div>
+        <div className="logv-body-wrap">
+          <div className="logv-body" ref={bodyRef} onScroll={onBodyScroll}>
+            {loading && !content && <div className="fp-tip">读取中…</div>}
+            {!loading && !err && visible.length === 0 && (
+              <div className="fp-tip">{content ? "当前过滤条件下没有匹配行" : "暂无内容"}</div>
+            )}
+            {!loading && offline && !loadedOnce && content && (
+              <div className="fp-tip">离线缓存</div>
+            )}
+            {visible.map((r) => (
+              <LogRow key={r.i} line={r.line} index={r.i} level={r.level} wrap={wrap} />
+            ))}
+          </div>
+          {pendingNew > 0 && (
+            <button className="logv-newpill" onClick={jumpToLatest}>
+              +{pendingNew} 行新日志 · 跳至最新
+            </button>
           )}
-          {visible.map((r) => (
-            <div className={"log-line " + r.level.toLowerCase() + (wrap ? " wrap" : "")} key={r.i}>
-              <span className="log-gutter">{r.i + 1}</span>
-              <span className={"log-text" + (wrap ? " wrap" : "")}>{renderLogLine(r.line)}</span>
-            </div>
-          ))}
+          <div
+            className="logv-minimap"
+            title="日志分布图：红=错误 黄=警告 绿=匹配，点击跳转"
+            onClick={(e) => {
+              const el = bodyRef.current;
+              if (!el) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+              el.scrollTop = ratio * Math.max(0, el.scrollHeight - el.clientHeight);
+            }}
+          >
+            {minimap.map((m, i) => (
+              <i key={i} className={m || undefined} />
+            ))}
+          </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+export default function LogViewer({
+  hostId,
+  hostName,
+  onToast,
+}: {
+  hostId: number;
+  hostName: string;
+  onToast: (text: string, ok?: boolean) => void;
+}) {
+  const [split, setSplit] = useState(false);
+  const [hosts, setHosts] = useState<{ id: number; name: string }[]>([]);
+  const [secondHostId, setSecondHostId] = useState<number | null>(null);
+
+  useEffect(() => {
+    invoke<{ id: number; name: string }[]>("list_hosts")
+      .then((list) => setHosts(list.map((h) => ({ id: h.id, name: h.name }))))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setSecondHostId(null);
+  }, [hostId]);
+
+  const secondId = secondHostId ?? hostId;
+  const secondName = hosts.find((h) => h.id === secondId)?.name ?? hostName;
+
+  return (
+    <div className={"logv-shell" + (split ? " split" : "")}>
+      <LogPane
+        key={`a-${hostId}`}
+        hostId={hostId}
+        hostName={hostName}
+        onToast={onToast}
+        toolbarExtra={
+          <button
+            className={"logv-toggle" + (split ? " on" : "")}
+            title="并排对比另一份日志（可切换主机/日期/文件）"
+            onClick={() => setSplit((v) => !v)}
+          >
+            对比
+          </button>
+        }
+      />
+      {split && (
+        <LogPane
+          key={`b-${secondId}`}
+          hostId={secondId}
+          hostName={secondName}
+          onToast={onToast}
+          toolbarExtra={
+            <div className="logv-compare-tools">
+              <select
+                className="logv-select logv-host-pick"
+                title="选择对比主机"
+                value={secondId}
+                onChange={(e) => setSecondHostId(Number(e.target.value))}
+              >
+                {(hosts.length ? hosts : [{ id: hostId, name: hostName }]).map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))}
+              </select>
+              <button className="logv-icon" title="关闭对比窗格" onClick={() => setSplit(false)}>
+                ×
+              </button>
+            </div>
+          }
+        />
+      )}
     </div>
   );
 }

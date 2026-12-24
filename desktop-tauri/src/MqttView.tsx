@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { MqttBroker, Session } from "./types";
+import { save } from "@tauri-apps/plugin-dialog";
+
+const PER_TOPIC_LIMIT = 500;
+const TOTAL_LIMIT = 1800;
+const MQTT_BATCH_SIZE = 2000;
 
 interface MqttEventPayload {
   sessionId: string;
@@ -15,12 +20,60 @@ interface MqttEventPayload {
 }
 
 interface Msg {
+  seq: number;
   dir: "in" | "out";
   topic: string;
   payload: string;
   qos: number;
   retain: boolean;
   ts: string;
+}
+
+function loadMuted(brokerId?: number): string[] {
+  if (!brokerId) return [];
+  try {
+    const raw = localStorage.getItem(`sshtools.mqtt.muted.${brokerId}`);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function flattenJson(obj: Record<string, unknown>, prefix = ""): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const path = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      Object.assign(out, flattenJson(v as Record<string, unknown>, path));
+    } else {
+      out[path] = JSON.stringify(v);
+    }
+  }
+  return out;
+}
+
+function diffJson(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>
+): Array<{ path: string; before?: string; after?: string }> {
+  const a = flattenJson(before);
+  const b = flattenJson(after);
+  const keys = Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).sort();
+  const out: Array<{ path: string; before?: string; after?: string }> = [];
+  for (const k of keys) {
+    if (a[k] !== b[k]) out.push({ path: k, before: a[k], after: b[k] });
+  }
+  return out;
 }
 
 function loadSubs(brokerId?: number): string[] {
@@ -59,6 +112,11 @@ export default function MqttView({
   const [topicFilter, setTopicFilter] = useState("");
   const [pause, setPause] = useState(false);
   const [selectedMsg, setSelectedMsg] = useState<Msg | null>(null);
+  const [muted, setMuted] = useState<Set<string>>(() => new Set(loadMuted(broker?.id)));
+  const [latestOnly, setLatestOnly] = useState(false);
+  const [totalCount, setTotalCount] = useState(0);
+  const seqRef = useRef(0);
+  const mutedStoreKey = `sshtools.mqtt.muted.${broker?.id ?? 0}`;
   const [pubTopic, setPubTopic] = useState("");
   const [pubPayload, setPubPayload] = useState("{\n  \"msg\": \"hello\"\n}");
   const [pubQos, setPubQos] = useState(0);
@@ -85,6 +143,10 @@ export default function MqttView({
     updateConnected(false);
     setStatus("未连接");
     setMsgs([]);
+    setSelectedMsg(null);
+    setTotalCount(0);
+    seqRef.current = 0;
+    setMuted(new Set(loadMuted(broker?.id)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [broker?.id]);
 
@@ -100,6 +162,46 @@ export default function MqttView({
   useEffect(() => {
     pausedRef.current = pause;
   }, [pause]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(mutedStoreKey, JSON.stringify(Array.from(muted)));
+    } catch {
+      /* ignore */
+    }
+  }, [muted, mutedStoreKey]);
+
+  const appendMessages = (incoming: Msg[]) => {
+    if (!incoming.length) return;
+    setTotalCount((n) => n + incoming.length);
+    if (pausedRef.current) return;
+    setMsgs((prev) => {
+      // 每个子话题独立 500 条环形缓冲，再合并成总时间线；高频心跳不会冲掉低频关键消息
+      const byTopic = new Map<string, Msg[]>();
+      for (const m of prev) {
+        const arr = byTopic.get(m.topic);
+        if (arr) arr.push(m);
+        else byTopic.set(m.topic, [m]);
+      }
+      for (const m of incoming) {
+        const arr = byTopic.get(m.topic);
+        if (arr) {
+          arr.unshift(m);
+          if (arr.length > PER_TOPIC_LIMIT) arr.length = PER_TOPIC_LIMIT;
+        } else {
+          byTopic.set(m.topic, [m]);
+        }
+      }
+      const flat: Msg[] = [];
+      for (const arr of byTopic.values()) {
+        for (const m of arr) flat.push(m);
+      }
+      flat.sort((a, b) => b.seq - a.seq);
+      return flat.slice(0, TOTAL_LIMIT);
+    });
+  };
+  const appendRef = useRef(appendMessages);
+  appendRef.current = appendMessages;
 
   useEffect(() => {
     const un = listen<MqttEventPayload>("mqtt:event", (e) => {
@@ -118,23 +220,41 @@ export default function MqttView({
         setActiveSubs(new Set());
         setStatus(p.message || "连接错误");
       } else if (p.kind === "message" && !pausedRef.current) {
-        setMsgs((prev) =>
-          [
-            {
-              dir: "in" as const,
-              topic: p.topic || "",
-              payload: p.payload || "",
-              qos: p.qos ?? 0,
-              retain: p.retain ?? false,
-              ts: p.ts,
-            },
-            ...prev,
-          ].slice(0, 800)
-        );
+        appendRef.current([
+          {
+            seq: ++seqRef.current,
+            dir: "in",
+            topic: p.topic || "",
+            payload: p.payload || "",
+            qos: p.qos ?? 0,
+            retain: p.retain ?? false,
+            ts: p.ts,
+          },
+        ]);
       }
+    });
+    const unBatch = listen<MqttEventPayload[]>("mqtt:batch", (e) => {
+      const events = Array.isArray(e.payload) ? e.payload : [];
+      if (!events.length || pausedRef.current) return;
+      const incoming: Msg[] = [];
+      for (const p of events) {
+        if (p.sessionId !== sid || p.kind !== "message") continue;
+        incoming.push({
+          seq: ++seqRef.current,
+          dir: "in",
+          topic: p.topic || "",
+          payload: p.payload || "",
+          qos: p.qos ?? 0,
+          retain: p.retain ?? false,
+          ts: p.ts,
+        });
+        if (incoming.length >= MQTT_BATCH_SIZE) break;
+      }
+      appendRef.current(incoming);
     });
     return () => {
       un.then((f) => f());
+      unBatch.then((f) => f());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid]);
@@ -256,19 +376,17 @@ export default function MqttView({
         qos: pubQos,
         retain: pubRetain,
       });
-      setMsgs((prev) =>
-        [
-          {
-            dir: "out" as const,
-            topic: t,
-            payload: pubPayload,
-            qos: pubQos,
-            retain: pubRetain,
-            ts: new Date().toLocaleTimeString(),
-          },
-          ...prev,
-        ].slice(0, 800)
-      );
+      appendRef.current([
+        {
+          seq: ++seqRef.current,
+          dir: "out",
+          topic: t,
+          payload: pubPayload,
+          qos: pubQos,
+          retain: pubRetain,
+          ts: new Date().toLocaleTimeString(),
+        },
+      ]);
       onToast(`已发布到 ${t}`);
     } catch (e: any) {
       onToast(`发布失败：${e}`, false);
@@ -276,10 +394,80 @@ export default function MqttView({
   }
 
   const filtered = useMemo(() => {
-    const q = topicFilter.trim();
-    if (!q) return msgs;
-    return msgs.filter((m) => m.topic.includes(q));
-  }, [msgs, topicFilter]);
+    const q = topicFilter.trim().toLowerCase();
+    let list = msgs.filter((m) => !muted.has(m.topic));
+    if (q) list = list.filter((m) => m.topic.toLowerCase().includes(q));
+    if (latestOnly) {
+      const seen = new Set<string>();
+      list = list.filter((m) => {
+        if (seen.has(m.topic)) return false;
+        seen.add(m.topic);
+        return true;
+      });
+    }
+    return list;
+  }, [msgs, topicFilter, muted, latestOnly]);
+
+  const allTopics = useMemo(() => {
+    const s = new Set<string>();
+    for (const m of msgs) s.add(m.topic);
+    return Array.from(s).sort();
+  }, [msgs]);
+
+  const selectedDiff = useMemo(() => {
+    if (!selectedMsg) return null;
+    const prevSame = msgs.find(
+      (m) => m.topic === selectedMsg.topic && m.dir === selectedMsg.dir && m.seq < selectedMsg.seq
+    );
+    if (!prevSame) return null;
+    const a = parseObject(prevSame.payload);
+    const b = parseObject(selectedMsg.payload);
+    if (!a || !b) return null;
+    return diffJson(a, b);
+  }, [selectedMsg, msgs]);
+
+  const toggleMute = (topic: string) => {
+    setMuted((prev) => {
+      const n = new Set(prev);
+      if (n.has(topic)) n.delete(topic);
+      else n.add(topic);
+      return n;
+    });
+  };
+
+  async function exportLogs() {
+    if (!msgs.length) {
+      onToast("还没有可导出的消息", false);
+      return;
+    }
+    try {
+      const path = await save({
+        defaultPath: `mqtt-${broker?.name || "log"}-${Date.now()}.jsonl`,
+        filters: [{ name: "JSON Lines", extensions: ["jsonl"] }],
+      });
+      if (!path) return;
+      const ordered = [...msgs].sort((a, b) => a.seq - b.seq);
+      const lines = ordered.map((m) =>
+        JSON.stringify({
+          ts: m.ts,
+          dir: m.dir,
+          topic: m.topic,
+          qos: m.qos,
+          retain: m.retain,
+          payload: m.payload,
+        })
+      );
+      await invoke("local_write_text", {
+        path: String(path),
+        content: lines.join("\n") + "\n",
+        eol: "\n",
+        bom: false,
+      });
+      onToast(`已导出 ${ordered.length} 条消息`);
+    } catch (e: any) {
+      onToast(`导出失败：${e}`, false);
+    }
+  }
 
   if (!broker) return <div className="placeholder-page">Broker 不存在（可能已被删除）</div>;
 
@@ -337,7 +525,9 @@ export default function MqttView({
               </div>
               <div>
                 <label>消息</label>
-                <span>{msgs.length}</span>
+                <span title={`累计 ${totalCount} 条，当前缓冲 ${msgs.length} 条（每话题 ${PER_TOPIC_LIMIT} 条）`}>
+                  {totalCount}
+                </span>
               </div>
               <div>
                 <label>备注</label>
@@ -447,17 +637,58 @@ export default function MqttView({
             <input
               className="mqtt-input"
               placeholder="按 topic 过滤收到的消息"
+              list="mqtt-topic-options"
               value={topicFilter}
               onChange={(e) => setTopicFilter(e.target.value)}
             />
+            <datalist id="mqtt-topic-options">
+              {allTopics.map((t) => (
+                <option key={t} value={t} />
+              ))}
+            </datalist>
             <label className="logv-chk">
               <input type="checkbox" checked={pause} onChange={(e) => setPause(e.target.checked)} />
-              暂停接收
+              暂停
             </label>
-            <button className="btn-mini" onClick={() => setMsgs([])}>
+            <button
+              className={"btn-mini" + (latestOnly ? " on" : "")}
+              title="每个话题只保留最新一条快照"
+              onClick={() => setLatestOnly((v) => !v)}
+            >
+              每话题最新
+            </button>
+            <button className="btn-mini" title="导出当前缓冲为 JSONL" onClick={exportLogs}>
+              导出
+            </button>
+            <button
+              className="btn-mini"
+              onClick={() => {
+                setMsgs([]);
+                setSelectedMsg(null);
+                setTotalCount(0);
+                seqRef.current = 0;
+              }}
+            >
               清空
             </button>
-            <span className="logv-count">{filtered.length} 条</span>
+            <span className="logv-count" title={`当前显示 ${filtered.length} 条，缓冲 ${msgs.length} 条`}>
+              {filtered.length} 条
+            </span>
+            {muted.size > 0 && (
+              <div className="mqtt-muted-row">
+                <span className="mqtt-muted-label">已静音</span>
+                {Array.from(muted).map((t) => (
+                  <button
+                    key={t}
+                    className="mqtt-muted-chip"
+                    title="点击取消静音"
+                    onClick={() => toggleMute(t)}
+                  >
+                    {t} ×
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="mqtt-msgs">
@@ -470,12 +701,12 @@ export default function MqttView({
             {filtered.length === 0 && (
               <div className="fp-tip">{connected ? "等待消息…" : "未连接 Broker"}</div>
             )}
-            {filtered.map((m, i) => (
+            {filtered.map((m) => (
               <div
-                key={i}
-                className="mqtt-msg-row"
+                key={m.seq}
+                className={"mqtt-msg-row" + (selectedMsg?.seq === m.seq ? " active" : "")}
                 onClick={() => setSelectedMsg(m)}
-                title="点击查看完整 payload"
+                title="点击查看完整 payload / 与上一条对比"
               >
                 <span className="m-ts">{m.ts}</span>
                 <span className={"m-dir " + m.dir}>{m.dir === "in" ? "收" : "发"}</span>
@@ -493,11 +724,31 @@ export default function MqttView({
                   {selectedMsg.ts} · QoS {selectedMsg.qos}
                   {selectedMsg.retain ? " · retain" : ""}
                 </span>
+                <button
+                  className={"btn-mini" + (muted.has(selectedMsg.topic) ? " on" : "")}
+                  title="静音后该子话题不再显示，但环形缓冲仍保留最近消息"
+                  onClick={() => toggleMute(selectedMsg.topic)}
+                >
+                  {muted.has(selectedMsg.topic) ? "取消静音" : "静音该话题"}
+                </button>
                 <button className="btn-mini" onClick={() => setSelectedMsg(null)}>
                   关闭
                 </button>
               </div>
               <pre>{selectedMsg.payload}</pre>
+              {selectedDiff && selectedDiff.length > 0 && (
+                <div className="mqtt-diff">
+                  <div className="mqtt-diff-title">与同话题上一条的差异（{selectedDiff.length} 项）</div>
+                  {selectedDiff.slice(0, 40).map((d) => (
+                    <div className="mqtt-diff-row" key={d.path}>
+                      <span className="mqtt-diff-path">{d.path}</span>
+                      <span className="mqtt-diff-before">{d.before ?? "∅"}</span>
+                      <span className="mqtt-diff-arrow">→</span>
+                      <span className="mqtt-diff-after">{d.after ?? "∅"}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

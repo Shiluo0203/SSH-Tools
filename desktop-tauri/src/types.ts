@@ -7,8 +7,16 @@ export interface Host {
   authType: string;
   groupId: number | null;
   jumpChain: string;
+  routes?: string;
   notes: string;
   startupCommands?: string;
+}
+
+export interface HostRoute {
+  name: string;
+  host: string;
+  port: number;
+  jumpChain: number[];
 }
 
 export interface Group {

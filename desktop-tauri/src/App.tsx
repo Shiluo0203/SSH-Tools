@@ -14,6 +14,8 @@ import TooltipLayer from "./TooltipLayer";
 import ConfirmDialog from "./ConfirmDialog";
 import InputDialog from "./InputDialog";
 import BoardTemplateDialog from "./BoardTemplateDialog";
+import TopologyDialog from "./TopologyDialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { cleanConnectError } from "./connectError";
 import type { AuditRow, Host, Group, MqttBroker, Session } from "./types";
 
@@ -220,6 +222,24 @@ export default function App() {
   const [updateStatus, setUpdateStatus] = useState("");
   /** 端口转发面板：记录当前打开的是哪台主机 */
   const [tunnelFor, setTunnelFor] = useState<{ hostId: number; name: string } | null>(null);
+  const [topologyHostId, setTopologyHostId] = useState<number | null>(null);
+  const [broadcastOn, setBroadcastOn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("sshtools.broadcast.v1") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    (window as any).__sshtoolsBroadcast = broadcastOn;
+    try {
+      localStorage.setItem("sshtools.broadcast.v1", broadcastOn ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+    window.dispatchEvent(new CustomEvent("sshtools:broadcast", { detail: { on: broadcastOn } }));
+  }, [broadcastOn]);
 
   // --- 健康状态（先全部 unknown，后面补真实检测） ---
   const [health, setHealth] = useState<HealthCache>({});
@@ -455,6 +475,204 @@ export default function App() {
     }
   }
 
+  /** 导出团队配置包：主机结构、分组、路由方案、指令片段；默认剥离所有密码/私钥/口令 */
+  async function exportConfigBundle() {
+    try {
+      const path = await saveDialog({
+        defaultPath: `SSH-Tools-config-${new Date().toISOString().slice(0, 10)}.json`,
+        filters: [{ name: "配置包 JSON", extensions: ["json"] }],
+      });
+      if (!path) return;
+      let quickCommands: unknown = [];
+      try {
+        quickCommands = JSON.parse(localStorage.getItem("sshtools.quickCommands.v1") || "[]");
+      } catch {
+        quickCommands = [];
+      }
+      const bundle = {
+        app: "SSH-Tools",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        note: "配置包已剥离所有密码、私钥、私钥口令；导入后需重新填写凭据",
+        groups: groups.map((g) => ({ name: g.name })),
+        hosts: hosts.map((h) => ({
+          id: h.id,
+          name: h.name,
+          host: h.host,
+          port: h.port,
+          username: h.username,
+          authType: h.authType,
+          groupId: h.groupId,
+          groupName: groups.find((g) => g.id === h.groupId)?.name ?? "",
+          jumpChain: h.jumpChain,
+          routes: h.routes ?? "[]",
+          notes: h.notes,
+          startupCommands: h.startupCommands ?? "",
+        })),
+        brokers: brokers.map((b) => ({
+          id: b.id,
+          name: b.name,
+          host: b.host,
+          port: b.port,
+          username: b.username,
+          notes: b.notes,
+        })),
+        quickCommands,
+      };
+      await invoke("local_write_text", {
+        path: String(path),
+        content: JSON.stringify(bundle, null, 2),
+        eol: "\n",
+        bom: false,
+      });
+      showToast("已导出团队配置包（不含任何密码/私钥）");
+    } catch (e: any) {
+      showToast(`导出失败：${e}`, false);
+    }
+  }
+
+  /** 导入团队配置包：按分组名/主机地址去重，不覆盖已有凭据，指令片段合并 */
+  async function importConfigBundle() {
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        filters: [{ name: "配置包 JSON", extensions: ["json"] }],
+      });
+      if (!picked || Array.isArray(picked)) return;
+      const file = await invoke<{ content: string }>("local_read_text", { path: String(picked) });
+      const bundle = JSON.parse(file.content);
+      if (!bundle || bundle.app !== "SSH-Tools" || !Array.isArray(bundle.hosts)) {
+        showToast("不是有效的 SSH-Tools 配置包", false);
+        return;
+      }
+      const groupMap = new Map<string, number>();
+      for (const g of groups) groupMap.set(g.name, g.id);
+      for (const bg of Array.isArray(bundle.groups) ? bundle.groups : []) {
+        const name = String(bg?.name ?? "").trim();
+        if (!name || groupMap.has(name)) continue;
+        const id = await invoke<number>("create_group", { name });
+        groupMap.set(name, id);
+      }
+      const keyOf = (h: any) => `${String(h.name ?? "")}|${String(h.host ?? "")}|${String(h.username ?? "")}`;
+      const existingByKey = new Map<string, Host>();
+      for (const h of hosts) existingByKey.set(keyOf(h), h);
+      const idMap = new Map<number, number>();
+      const canUpdate = new Set<number>(hosts.map((h) => h.id));
+      let hostAdded = 0;
+      for (const bh of bundle.hosts) {
+        const name = String(bh.name ?? "").trim();
+        const host = String(bh.host ?? "").trim();
+        const username = String(bh.username ?? "").trim();
+        if (!name || !host || !username) continue;
+        const existed = existingByKey.get(keyOf(bh));
+        if (existed) {
+          idMap.set(Number(bh.id), existed.id);
+          continue;
+        }
+        const groupId = bh.groupName ? groupMap.get(String(bh.groupName)) ?? null : null;
+        const newId = await invoke<number>("save_host", {
+          input: {
+            id: null,
+            name,
+            host,
+            port: Number(bh.port) || 22,
+            username,
+            authType: bh.authType === "private_key" || bh.authType === "agent" ? bh.authType : "password",
+            password: "",
+            privateKey: "",
+            passphrase: "",
+            jumpChain: "[]",
+            routes: typeof bh.routes === "string" ? bh.routes : "[]",
+            groupId,
+            notes: String(bh.notes ?? ""),
+            startupCommands: String(bh.startupCommands ?? ""),
+          },
+        });
+        idMap.set(Number(bh.id), newId);
+        canUpdate.add(newId);
+        hostAdded += 1;
+      }
+      // 第二遍映射跳板 ID（前向引用也能连上）；凭据留空会保留原值
+      for (const bh of bundle.hosts) {
+        const newId = idMap.get(Number(bh.id));
+        if (!newId) continue;
+        let ids: number[] = [];
+        try {
+          const arr = JSON.parse(String(bh.jumpChain ?? "[]"));
+          if (Array.isArray(arr)) ids = arr.map(Number).filter((n) => idMap.has(n)).map((n) => idMap.get(n)!);
+        } catch {
+          ids = [];
+        }
+        if (!canUpdate.has(newId)) continue;
+        const groupId = bh.groupName ? groupMap.get(String(bh.groupName)) ?? null : null;
+        await invoke("save_host", {
+          input: {
+            id: newId,
+            name: String(bh.name),
+            host: String(bh.host),
+            port: Number(bh.port) || 22,
+            username: String(bh.username),
+            authType: bh.authType === "private_key" || bh.authType === "agent" ? bh.authType : "password",
+            password: "",
+            privateKey: "",
+            passphrase: "",
+            jumpChain: JSON.stringify(ids),
+            routes: typeof bh.routes === "string" ? bh.routes : "[]",
+            groupId,
+            notes: String(bh.notes ?? ""),
+            startupCommands: String(bh.startupCommands ?? ""),
+          },
+        });
+      }
+      let brokerAdded = 0;
+      for (const bb of Array.isArray(bundle.brokers) ? bundle.brokers : []) {
+        const name = String(bb.name ?? "").trim();
+        const host = String(bb.host ?? "").trim();
+        if (!name || !host) continue;
+        if (brokers.some((b) => b.host === host && Number(b.port) === (Number(bb.port) || 1883))) continue;
+        await invoke("save_broker", {
+          input: {
+            id: null,
+            name,
+            host,
+            port: Number(bb.port) || 1883,
+            scheme: "mqtt",
+            clientId: "",
+            username: String(bb.username ?? ""),
+            password: "",
+            keepalive: 60,
+            protocol: "3.1.1",
+            notes: String(bb.notes ?? ""),
+          },
+        });
+        brokerAdded += 1;
+      }
+      if (Array.isArray(bundle.quickCommands) && bundle.quickCommands.length) {
+        let local: any[] = [];
+        try {
+          local = JSON.parse(localStorage.getItem("sshtools.quickCommands.v1") || "[]");
+        } catch {
+          local = [];
+        }
+        const known = new Set(local.map((x) => `${x?.label ?? ""}|${x?.command ?? ""}`));
+        for (const q of bundle.quickCommands) {
+          if (q && typeof q.label === "string" && typeof q.command === "string") {
+            const k = `${q.label}|${q.command}`;
+            if (!known.has(k)) {
+              local.push(q);
+              known.add(k);
+            }
+          }
+        }
+        localStorage.setItem("sshtools.quickCommands.v1", JSON.stringify(local));
+      }
+      await reload();
+      showToast(`配置包已导入：新增 ${hostAdded} 台主机、${brokerAdded} 个 Broker；请为新增主机填写凭据`);
+    } catch (e: any) {
+      showToast(`导入失败：${e}`, false);
+    }
+  }
+
   function openNewHostDialog(defaultGroupId: number | null = null) {
     setEditingHost(null);
     setEditingDefaultGroup(defaultGroupId);
@@ -465,7 +683,7 @@ export default function App() {
       id: h.id, name: h.name, host: h.host, port: h.port,
       username: h.username, authType: h.authType as any,
       password: "", privateKey: "", passphrase: "",
-      jumpChain: h.jumpChain, groupId: h.groupId, notes: h.notes,
+      jumpChain: h.jumpChain, routes: h.routes ?? "[]", groupId: h.groupId, notes: h.notes,
       startupCommands: h.startupCommands ?? "",
     });
     setHostDialogOpen(true);
@@ -1689,6 +1907,23 @@ export default function App() {
                       <span className="ctx-name">{h.name}</span>
                       <span className="ctx-path">{h.username}@{h.host}:{h.port}</span>
                     </span>
+                    <button
+                      className={"ctx-pill-btn" + (broadcastOn ? " on" : "")}
+                      title="终端广播：一次输入同步发送到所有已打开的终端（主控与各子板同时执行）"
+                      onClick={() => {
+                        setBroadcastOn((v) => !v);
+                        showToast(!broadcastOn ? "已开启终端广播" : "已关闭终端广播");
+                      }}
+                    >
+                      广播{broadcastOn ? "开" : ""}
+                    </button>
+                    <button
+                      className="ctx-pill-btn"
+                      title="整机拓扑：原地改 IP 重连、同机板卡切换、多路由方案"
+                      onClick={() => setTopologyHostId(h.id)}
+                    >
+                      拓扑
+                    </button>
                     {active.activeTab === "终端" && (
                       <QuickCommands
                         onToast={showToast}
@@ -1785,7 +2020,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.52</span>
+          <span className="sb-item sb-muted">v0.3.53</span>
         </footer>
       </section>
 
@@ -1922,6 +2157,25 @@ export default function App() {
         onToast={showToast}
         onReload={reload}
         onClose={() => setBoardTplOpen(false)}
+      />
+
+      <TopologyDialog
+        open={topologyHostId != null}
+        host={hosts.find((h) => h.id === topologyHostId) ?? null}
+        hosts={hosts}
+        onClose={() => setTopologyHostId(null)}
+        onToast={showToast}
+        onChanged={reload}
+        onOpenHost={(h) => {
+          setTopologyHostId(null);
+          connect(h);
+        }}
+        onReconnect={(h) => {
+          setTopologyHostId(null);
+          const existed = sessions.find((s) => s.kind === "ssh" && s.hostId === h.id);
+          if (existed) reconnectSession(existed.id);
+          else connect(h);
+        }}
       />
 
       {/* ===== 右键菜单 ===== */}
@@ -2537,7 +2791,7 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.52</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.53</div>
               </div>
             </div>
             <div className="about-body">
@@ -2635,6 +2889,20 @@ export default function App() {
                 )}
                 {updateStatus && <div className="about-update-msg ok">{updateStatus}</div>}
               </div>
+              <div className="about-bundle">
+                <div>
+                  <div className="about-update-title">团队配置包</div>
+                  <div className="about-update-sub">共享主机、分组、路由与指令片段；导出自动剥离密码和私钥</div>
+                </div>
+                <div className="about-bundle-actions">
+                  <button className="btn-ghost" onClick={() => void exportConfigBundle()}>
+                    导出
+                  </button>
+                  <button className="btn-ghost" onClick={() => void importConfigBundle()}>
+                    导入
+                  </button>
+                </div>
+              </div>
               <div className="about-tip">
                 快捷键随时按 <kbd>Ctrl+/</kbd> 查看；编辑器内 <kbd>Ctrl+S</kbd> 保存，压缩日志会自动解压或列出归档内容。
               </div>
@@ -2720,7 +2988,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.52</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.53</p>
             </div>
           </div>
           <div className="start-actions">
