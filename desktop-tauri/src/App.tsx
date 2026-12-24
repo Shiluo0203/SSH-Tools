@@ -2587,7 +2587,7 @@ export default function App() {
                         </div>
                         <div className="about-update-meta">
                           {updateInfo.asset
-                            ? `${updateInfo.asset.name} · ${(updateInfo.asset.size / 1024 / 1024).toFixed(1)} MB`
+                            ? `${updateInfo.asset.name}${updateInfo.asset.size > 0 ? ` · ${(updateInfo.asset.size / 1024 / 1024).toFixed(1)} MB` : ""}`
                             : `当前平台（${updateInfo.platform}）没有找到可下载的安装包`}
                         </div>
                         <div className="about-update-actions">

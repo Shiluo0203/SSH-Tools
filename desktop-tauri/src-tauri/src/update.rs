@@ -113,19 +113,34 @@ fn xml_text(s: &str) -> String {
 }
 
 fn html_to_text(html: &str) -> String {
+    // GitHub Releases Atom 的 <content> 是实体转义后的 HTML：先还原实体，再按标签去壳
+    let decoded = xml_text(html);
     let mut out = String::new();
     let mut in_tag = false;
+    let mut tag = String::new();
     let mut last_nl = true;
-    for ch in html.chars() {
+    for ch in decoded.chars() {
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+                let t = tag.trim().to_ascii_lowercase();
+                if t == "br" || t == "br/" || t == "/p" || t == "/li" || t == "/h1" || t == "/h2"
+                    || t == "/h3" || t == "/h4" || t == "/div" || t == "/ul" || t == "/ol"
+                {
+                    if !last_nl {
+                        out.push('\n');
+                        last_nl = true;
+                    }
+                }
+                tag.clear();
+            } else {
+                tag.push(ch);
+            }
+            continue;
+        }
         if ch == '<' {
             in_tag = true;
-            continue;
-        }
-        if ch == '>' {
-            in_tag = false;
-            continue;
-        }
-        if in_tag {
+            tag.clear();
             continue;
         }
         if ch == '\r' {
@@ -141,7 +156,7 @@ fn html_to_text(html: &str) -> String {
             last_nl = false;
         }
     }
-    xml_text(&out)
+    out.trim().to_string()
 }
 
 fn between<'a>(s: &'a str, start: &str, end: &str) -> &'a str {
@@ -152,6 +167,33 @@ fn between<'a>(s: &'a str, start: &str, end: &str) -> &'a str {
         }
     }
     ""
+}
+
+fn fetch_url_size(url: &str) -> u64 {
+    let args = vec![
+        "-fsSIL".to_string(),
+        "--connect-timeout".to_string(),
+        "10".to_string(),
+        "--max-time".to_string(),
+        "20".to_string(),
+        "-H".to_string(),
+        "User-Agent: SSH-Tools-Updater".to_string(),
+        url.to_string(),
+    ];
+    let out = match run_curl(&args) {
+        Ok(o) => o,
+        Err(_) => return 0,
+    };
+    let mut size = 0u64;
+    for line in String::from_utf8_lossy(&out).lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("content-length:") {
+            if let Ok(v) = rest.trim().parse::<u64>() {
+                size = v;
+            }
+        }
+    }
+    size
 }
 
 fn fetch_release_atom() -> Result<UpdateInfo, String> {
@@ -204,11 +246,9 @@ fn fetch_release_atom() -> Result<UpdateInfo, String> {
     let mut asset = None;
     if !suffix.is_empty() {
         let name = format!("SSHTools-{latest_version}{suffix}");
-        asset = Some(UpdateAsset {
-            url: format!("{DOWNLOAD_PREFIX}{tag}/{name}"),
-            name,
-            size: 0,
-        });
+        let url = format!("{DOWNLOAD_PREFIX}{tag}/{name}");
+        let size = fetch_url_size(&url);
+        asset = Some(UpdateAsset { url, name, size });
     }
     Ok(UpdateInfo {
         has_update: version_gt(&latest_version, &current_version),
