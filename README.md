@@ -2,24 +2,24 @@
 
 SSH Tools 是一个基于 **Tauri 2 + React + Rust** 的桌面 SSH / SFTP / MQTT 工作台，面向机器人、嵌入式设备、机房运维和日常远程开发场景，提供 Windows 与 Ubuntu 双平台版本。
 
-它把常用远程操作集中到一个窗口里：左侧资源树统一管理主机、分组、MQTT Broker 和目录书签；右侧提供多标签终端、SFTP 文件管理、内置编辑器、远程日志查看、端口转发、3D 点云预览以及板卡模板等工具。数据全部保存在本机 SQLite，不依赖云端账号。
+它把常用远程操作集中到一个窗口里：左侧资源树统一管理主机、分组、MQTT Broker 和目录书签；右侧提供多标签终端、SFTP 文件管理、内置编辑器、远程日志查看、端口转发、3D 点云预览、图片查看以及板卡模板等工具。数据全部保存在本机 SQLite，不依赖云端账号。
 
 ## 当前版本
 
-- 版本：`0.3.49`
-- Windows：`release/SSHTools-0.3.49.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.49-amd64.deb`
+- 版本：`0.3.50`
+- Windows：`release/SSHTools-0.3.50.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.50-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.49.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.50.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.49-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.50-amd64.deb
 sudo apt-get install -f
 ```
 
@@ -34,6 +34,7 @@ sudo apt-get install -f
 ### 文件与编辑
 
 - 内置双栏 SFTP 文件管理：浏览、上传/下载文件与文件夹、批量传输、重命名、删除、远程目录大小统计。
+- 图片预览支持在 SFTP 中双击或右键查看 PNG / JPG / GIF / BMP / WebP / SVG / ICO / AVIF 等常见图片，提供滚轮缩放、拖动平移、适应窗口、1:1、旋转 90° 与重置，并显示格式、尺寸和文件大小。
 - 内置文本编辑器，支持语法高亮、无修改拦截、保存与压缩日志自动解压/归档查看。
 - 远程日志查看器支持关键字高亮、尾部跟随和长时间运行日志浏览。
 
@@ -54,10 +55,16 @@ sudo apt-get install -f
 - 机器人、AGV、嵌入式 Linux 设备现场调试与文件/日志排查
 - 多主机、多跳板机的集群运维与快速切换
 - 激光雷达、点云地图文件快速预览与测距
+- 远程设备截图、界面图片与现场素材快速查看
 - MQTT 设备通信联调与参数验证
 - 远程配置文件编辑和压缩日志分析
 
 ## 更新记录
+
+### 0.3.50（2026-12-24）
+
+- 新增图片预览：SFTP 文件列表双击图片或点击行内预览按钮、右键“图片预览”即可打开；支持 PNG / JPG / JPEG / GIF / BMP / WebP / SVG / ICO / AVIF 等常见格式，提供滚轮缩放、拖动平移、适应窗口、1:1、旋转 90°、重置，并显示格式、像素尺寸与文件大小。
+- 支持 SVG 同时通过“图片预览”查看或继续在编辑器中编辑；二进制图片不再误入文本编辑器。
 
 ### 0.3.49（2026-12-24）
 

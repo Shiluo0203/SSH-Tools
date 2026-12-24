@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FsEntry, formatSize, formatTime, isLogLikePath, parentLocal, parentRemote } from "./FsTypes";
 import { isPointCloudPath } from "./pointcloud";
+import { isImagePath, isSvgPath } from "./image";
 import PathBookmarks from "./PathBookmarks";
 import CtxIcon from "./CtxIcon";
 import ConfirmDialog from "./ConfirmDialog";
@@ -81,6 +82,7 @@ interface Props {
   onEntryDragStart?: (e: React.DragEvent, entry: FsEntry) => void;
   onEditFile?: (mode: "local" | "remote", entry: FsEntry) => void;
   onPreviewCloud?: (mode: "local" | "remote", entry: FsEntry) => void;
+  onPreviewImage?: (mode: "local" | "remote", entry: FsEntry) => void;
 }
 
 export default function FilePane({
@@ -98,6 +100,7 @@ export default function FilePane({
   onEntryDragStart,
   onEditFile,
   onPreviewCloud,
+  onPreviewImage,
 }: Props) {
   const [entries, setEntries] = useState<FsEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -223,11 +226,17 @@ export default function FilePane({
       goto(entry.path);
       return;
     }
-    // 点云文件双击直接进入 3D 预览；其他文件保持“同名单选中”
+    // 点云文件双击直接进入 3D 预览；图片文件双击进入图片预览
     if (onPreviewCloud && isPointCloudPath(entry.path)) {
       setSelected(new Set([entry.path]));
       onSelection([entry]);
       onPreviewCloud(mode, entry);
+      return;
+    }
+    if (onPreviewImage && isImagePath(entry.path)) {
+      setSelected(new Set([entry.path]));
+      onSelection([entry]);
+      onPreviewImage(mode, entry);
       return;
     }
     // 文件：双击 = 同名单选中，方便直接点上传/下载
@@ -409,7 +418,20 @@ export default function FilePane({
                     3D
                   </button>
                 )}
-                {!e.isDir && onEditFile && !isLogLike(e.path) && !isPointCloudPath(e.path) && (
+                {!e.isDir && onPreviewImage && isImagePath(e.path) && (
+                  <button
+                    className="fp-row-edit fp-row-image"
+                    title="图片预览"
+                    onClick={(ev) => {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      onPreviewImage(mode, e);
+                    }}
+                  >
+                    <CtxIcon name="eye" />
+                  </button>
+                )}
+                {!e.isDir && onEditFile && !isLogLike(e.path) && !isPointCloudPath(e.path) && (!isImagePath(e.path) || isSvgPath(e.path)) && (
                   <button
                     className="fp-row-edit"
                     title="在编辑器中编辑"

@@ -1785,7 +1785,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.49</span>
+          <span className="sb-item sb-muted">v0.3.50</span>
         </footer>
       </section>
 
@@ -2537,13 +2537,13 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.49</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.50</div>
               </div>
             </div>
             <div className="about-body">
               <div className="about-row">
                 <span>能力</span>
-                <span>SSH 终端 · 语义高亮 · 多级跳板 · 端口转发 · SFTP 文件 · 内置编辑器 · 压缩日志预览 · MQTT 调试</span>
+                <span>SSH 终端 · 语义高亮 · 多级跳板 · 端口转发 · SFTP 文件 · 内置编辑器 · 压缩日志预览 · 3D 点云预览 · 图片预览 · MQTT 调试</span>
               </div>
               <div className="about-row">
                 <span>技术栈</span>
@@ -2720,7 +2720,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.49</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.50</p>
             </div>
           </div>
           <div className="start-actions">
@@ -2733,8 +2733,8 @@ function StartPage({
           <div className="start-about-row">
             <span>能力</span>
             <span className="start-about-tags">
-              {["SSH 终端", "语义高亮", "多级跳板", "SFTP 文件", "内置编辑器", "压缩日志预览", "3D 点云预览", "机内板卡模板", "MQTT 调试"].map((item, i) => (
-                <span className="start-about-tag" key={item}>{item}{i < 8 ? " ·" : ""}</span>
+              {["SSH 终端", "语义高亮", "多级跳板", "SFTP 文件", "内置编辑器", "压缩日志预览", "3D 点云预览", "图片预览", "机内板卡模板", "MQTT 调试"].map((item, i, arr) => (
+                <span className="start-about-tag" key={item}>{item}{i < arr.length - 1 ? " ·" : ""}</span>
               ))}
             </span>
           </div>
