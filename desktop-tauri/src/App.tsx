@@ -201,6 +201,23 @@ export default function App() {
   const [reconnects, setReconnects] = useState<Record<string, number>>({});
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<{
+    currentVersion: string;
+    latestVersion: string;
+    hasUpdate: boolean;
+    releaseName: string;
+    releaseNotes: string;
+    htmlUrl: string;
+    publishedAt: string;
+    asset: { name: string; url: string; size: number } | null;
+    platform: string;
+  } | null>(null);
+  const [updateError, setUpdateError] = useState("");
+  const [updateDownloading, setUpdateDownloading] = useState(false);
+  const [updateApplying, setUpdateApplying] = useState(false);
+  const [updatePath, setUpdatePath] = useState("");
+  const [updateStatus, setUpdateStatus] = useState("");
   /** 端口转发面板：记录当前打开的是哪台主机 */
   const [tunnelFor, setTunnelFor] = useState<{ hostId: number; name: string } | null>(null);
 
@@ -316,6 +333,74 @@ export default function App() {
     setToast({ text, ok });
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2600);
+  }
+
+  async function checkGithubUpdate() {
+    if (updateChecking || updateDownloading) return;
+    setUpdateChecking(true);
+    setUpdateError("");
+    setUpdateStatus("");
+    setUpdatePath("");
+    try {
+      const info = await invoke<NonNullable<typeof updateInfo>>("github_check_update");
+      setUpdateInfo(info);
+      if (info.hasUpdate) {
+        showToast(`发现新版本 v${info.latestVersion}`);
+      } else {
+        showToast(`当前已是最新版本 v${info.currentVersion}`);
+      }
+    } catch (e: any) {
+      setUpdateError(String(e?.message ?? e));
+    } finally {
+      setUpdateChecking(false);
+    }
+  }
+
+  async function downloadGithubUpdate() {
+    const asset = updateInfo?.asset;
+    if (!asset || updateDownloading) return;
+    setUpdateDownloading(true);
+    setUpdateError("");
+    setUpdateStatus(`正在从 GitHub 下载 ${asset.name}…`);
+    try {
+      const path = await invoke<string>("download_github_update", {
+        url: asset.url,
+        fileName: asset.name,
+      });
+      setUpdatePath(path);
+      setUpdateStatus(
+        `更新包已下载：${path}。点击“立即更新”${updateInfo.platform === "windows" ? "重启并切换到新版本" : "打开系统安装器"}。`
+      );
+      showToast("更新包下载完成");
+    } catch (e: any) {
+      setUpdateError(String(e?.message ?? e));
+      setUpdateStatus("");
+    } finally {
+      setUpdateDownloading(false);
+    }
+  }
+
+  async function applyGithubUpdate() {
+    if (!updatePath || updateApplying) return;
+    setUpdateApplying(true);
+    setUpdateError("");
+    try {
+      const msg = await invoke<string>("apply_update", { path: updatePath });
+      setUpdateStatus(msg);
+      showToast(msg);
+    } catch (e: any) {
+      setUpdateError(String(e?.message ?? e));
+    } finally {
+      setUpdateApplying(false);
+    }
+  }
+
+  async function openReleasePage(url: string) {
+    try {
+      await invoke("open_external_url", { url });
+    } catch (e: any) {
+      setUpdateError(String(e?.message ?? e));
+    }
   }
 
   // 资源树宽度拖动后短暂防抖写入，避免拖动过程中每一帧都写 localStorage
@@ -1700,7 +1785,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.45</span>
+          <span className="sb-item sb-muted">v0.3.46</span>
         </footer>
       </section>
 
@@ -2452,7 +2537,7 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.45</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.46</div>
               </div>
             </div>
             <div className="about-body">
@@ -2467,6 +2552,88 @@ export default function App() {
               <div className="about-row">
                 <span>本地数据</span>
                 <span>主机、分组、Broker、目录书签与审计记录保存在本机 SQLite</span>
+              </div>
+              <div className="about-update">
+                <div className="about-update-head">
+                  <div>
+                    <div className="about-update-title">GitHub 直连更新</div>
+                    <div className="about-update-sub">从 Shiluo0203/SSH-Tools 的最新 Release 获取安装包</div>
+                  </div>
+                  <button
+                    className="btn-ghost about-update-check"
+                    disabled={updateChecking || updateDownloading}
+                    onClick={() => void checkGithubUpdate()}
+                  >
+                    {updateChecking ? "检查中…" : "检查更新"}
+                  </button>
+                </div>
+                {updateError && <div className="about-update-msg err">{updateError}</div>}
+                {updateInfo && (
+                  <div className="about-update-card">
+                    <div className="about-update-line">
+                      <b>
+                        {updateInfo.hasUpdate
+                          ? `发现新版本 v${updateInfo.latestVersion}`
+                          : `已是最新版本 v${updateInfo.currentVersion}`}
+                      </b>
+                      {updateInfo.hasUpdate && (
+                        <span className="about-update-cur">当前 v{updateInfo.currentVersion}</span>
+                      )}
+                    </div>
+                    {updateInfo.hasUpdate && (
+                      <>
+                        <div className="about-update-notes">
+                          {updateInfo.releaseNotes || "该版本未填写更新说明。"}
+                        </div>
+                        <div className="about-update-meta">
+                          {updateInfo.asset
+                            ? `${updateInfo.asset.name} · ${(updateInfo.asset.size / 1024 / 1024).toFixed(1)} MB`
+                            : `当前平台（${updateInfo.platform}）没有找到可下载的安装包`}
+                        </div>
+                        <div className="about-update-actions">
+                          {!updatePath ? (
+                            <button
+                              className="btn-primary"
+                              disabled={updateDownloading || !updateInfo.asset}
+                              onClick={() => void downloadGithubUpdate()}
+                            >
+                              {updateDownloading ? "正在下载更新包…" : "下载更新包"}
+                            </button>
+                          ) : (
+                            <button
+                              className="btn-primary"
+                              disabled={updateApplying}
+                              onClick={() => void applyGithubUpdate()}
+                            >
+                              {updateApplying
+                                ? "正在启动…"
+                                : updateInfo.platform === "windows"
+                                  ? "立即更新并重启"
+                                  : "打开安装器"}
+                            </button>
+                          )}
+                          <button
+                            className="btn-ghost"
+                            onClick={() => void openReleasePage(updateInfo.htmlUrl)}
+                          >
+                            查看 Release 页面
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    {!updateInfo.hasUpdate && (
+                      <div className="about-update-actions">
+                        <button
+                          className="btn-ghost"
+                          onClick={() => void openReleasePage(updateInfo.htmlUrl)}
+                        >
+                          查看 Release 页面
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {updateStatus && <div className="about-update-msg ok">{updateStatus}</div>}
               </div>
               <div className="about-tip">
                 快捷键随时按 <kbd>Ctrl+/</kbd> 查看；编辑器内 <kbd>Ctrl+S</kbd> 保存，压缩日志会自动解压或列出归档内容。
@@ -2553,7 +2720,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.45</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.46</p>
             </div>
           </div>
           <div className="start-actions">

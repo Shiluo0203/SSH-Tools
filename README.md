@@ -4,20 +4,20 @@ SSH Tools 是一个基于 Tauri 2 + React + Rust 的桌面 SSH / SFTP / MQTT 工
 
 ## 当前版本
 
-- 版本：`0.3.45`
-- Windows：`release/SSHTools-0.3.45.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.45-amd64.deb`
+- 版本：`0.3.46`
+- Windows：`release/SSHTools-0.3.46.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.46-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.45.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.46.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.45-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.46-amd64.deb
 sudo apt-get install -f
 ```
 
@@ -34,6 +34,12 @@ sudo apt-get install -f
 - 内置文本编辑器与快捷命令
 
 ## 更新记录
+
+### 0.3.46（2026-12-24）
+
+- 3D 点云预览支持 PCD `DATA binary_compressed`（LZF 解压，兼容 PCL 常见压缩地图文件）。
+- 点云读取改为分块传输，预览文件上限从 64 MB 提升到 512 MB，并显示读取进度；支持 74 MB 等大体积地图点云。
+- 关于页面新增 GitHub 直连更新：检查最新 Release、展示版本说明与更新包大小、下载当前平台安装包；Windows 下载后可直接启动新版本并重启，Linux 自动打开 deb 系统安装器。
 
 ### 0.3.45（2026-12-24）
 

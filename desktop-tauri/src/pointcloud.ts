@@ -491,6 +491,46 @@ function pcdRgbFromPacked(value: number, fieldType: string): [number, number, nu
   return [(packed >> 16) & 0xff, (packed >> 8) & 0xff, packed & 0xff];
 }
 
+function lzfDecompress(src: Uint8Array, outLen: number): Uint8Array {
+  const out = new Uint8Array(outLen);
+  let ip = 0;
+  let op = 0;
+  while (ip < src.length) {
+    const ctrl = src[ip++];
+    if (ctrl < 32) {
+      // 字面量块
+      const len = ctrl + 1;
+      if (op + len > outLen || ip + len > src.length) {
+        throw new Error("binary_compressed PCD LZF 解压失败（字面量越界）");
+      }
+      out.set(src.subarray(ip, ip + len), op);
+      ip += len;
+      op += len;
+    } else {
+      // 回引块
+      let len = ctrl >> 5;
+      let ref = op - ((ctrl & 0x1f) << 8) - 1;
+      if (len === 7) {
+        if (ip >= src.length) throw new Error("binary_compressed PCD LZF 解压失败（缺少长度字节）");
+        len += src[ip++];
+      }
+      if (ip >= src.length) throw new Error("binary_compressed PCD LZF 解压失败（缺少偏移字节）");
+      ref -= src[ip++];
+      len += 2;
+      if (ref < 0 || op + len > outLen) {
+        throw new Error("binary_compressed PCD LZF 解压失败（回引越界）");
+      }
+      for (let i = 0; i < len; i++) {
+        out[op++] = out[ref++];
+      }
+    }
+  }
+  if (op !== outLen) {
+    throw new Error(`binary_compressed PCD LZF 解压长度不匹配（期望 ${outLen}，实际 ${op}）`);
+  }
+  return out;
+}
+
 function parsePcd(bytes: Uint8Array): CloudData {
   // 读取 ASCII 文件头直到独立成行的 DATA 行（不能直接搜子串，注释里可能含 "Data file"）
   const scanLimit = Math.min(bytes.length, 16 * 1024);
@@ -544,10 +584,7 @@ function parsePcd(bytes: Uint8Array): CloudData {
   }
   if (!counts.length) counts = fieldsNames.map(() => 1);
   if (!points) points = Math.max(1, width * Math.max(1, height));
-  if (dataMode === "binary_compressed") {
-    throw new Error("暂不支持 binary_compressed PCD，请另存为 ascii 或 binary 格式");
-  }
-  if (dataMode !== "ascii" && dataMode !== "binary") {
+  if (dataMode !== "ascii" && dataMode !== "binary" && dataMode !== "binary_compressed") {
     throw new Error(`不支持的 PCD DATA 类型：${dataMode}`);
   }
   const fields: PcdField[] = [];
@@ -607,7 +644,7 @@ function parsePcd(bytes: Uint8Array): CloudData {
       read++;
       if (read >= points) break;
     }
-  } else {
+  } else if (dataMode === "binary") {
     const dv = new DataView(bytes.buffer, bytes.byteOffset + dataLineEnd, bytes.byteLength - dataLineEnd);
     const maxPoints = Math.min(points, Math.floor(dv.byteLength / Math.max(1, recordSize)));
     for (let i = 0; i < maxPoints; i++) {
@@ -626,6 +663,58 @@ function parsePcd(bytes: Uint8Array): CloudData {
         rgb = [(packed >> 16) & 0xff, (packed >> 8) & 0xff, packed & 0xff];
       }
       const intensity = fIntensity ? pcdReadScalar(dv, base + fIntensity.offset, fIntensity) : null;
+      col.add(x, y, z, rgb, intensity);
+    }
+  } else {
+    // PCD binary_compressed：4 字节压缩长度 + 4 字节解压长度 + LZF 压缩数据；
+    // 解压后按“字段优先”排列（所有点的 x、再所有点的 y、...）。
+    const hdrLen = dataLineEnd + 8;
+    if (hdrLen > bytes.byteLength) throw new Error("binary_compressed PCD 数据不完整");
+    const hdr = new DataView(bytes.buffer, bytes.byteOffset + dataLineEnd, 8);
+    const compressedSize = hdr.getUint32(0, true);
+    const uncompressedSize = hdr.getUint32(4, true);
+    if (compressedSize <= 0 || uncompressedSize <= 0) {
+      throw new Error("binary_compressed PCD 压缩头无效");
+    }
+    if (hdrLen + compressedSize > bytes.byteLength) {
+      throw new Error("binary_compressed PCD 压缩数据被截断");
+    }
+    const compressed = bytes.subarray(hdrLen, hdrLen + compressedSize);
+    const raw = lzfDecompress(compressed, uncompressedSize);
+    if (raw.byteLength < recordSize * points) {
+      throw new Error(
+        `binary_compressed PCD 解压长度不足（需要 ${recordSize * points} 字节，实际 ${raw.byteLength} 字节）`
+      );
+    }
+    const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    const fieldStart: number[] = [];
+    const fieldStride: number[] = [];
+    let cursor = 0;
+    for (const field of fields) {
+      fieldStride.push(field.size * field.count);
+      fieldStart.push(cursor);
+      cursor += field.size * field.count * points;
+    }
+    const xi = fields.indexOf(fx);
+    const yi = fields.indexOf(fy);
+    const zi = fields.indexOf(fz);
+    const ii = fIntensity ? fields.indexOf(fIntensity) : -1;
+    const ri = fRgb ? fields.indexOf(fRgb) : -1;
+    const readAt = (fieldIdx: number, pointIdx: number, sub = 0) => {
+      const field = fields[fieldIdx];
+      return pcdReadScalar(dv, fieldStart[fieldIdx] + pointIdx * fieldStride[fieldIdx] + sub * field.size, field);
+    };
+    for (let i = 0; i < points; i++) {
+      const x = readAt(xi, i);
+      const y = readAt(yi, i);
+      const z = readAt(zi, i);
+      let rgb: [number, number, number] | null = null;
+      if (ri >= 0) {
+        const rf = fields[ri];
+        const packed = readAt(ri, i);
+        rgb = pcdRgbFromPacked(packed, rf.type);
+      }
+      const intensity = ii >= 0 ? readAt(ii, i) : null;
       col.add(x, y, z, rgb, intensity);
     }
   }

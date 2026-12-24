@@ -7,6 +7,7 @@ mod mqtt;
 mod secrets;
 mod ssh;
 mod tunnel;
+mod update;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -354,9 +355,16 @@ pub fn run() {
             fs::sftp_read_text,
             fs::sftp_write_text,
             fs::sftp_read_binary,
+            fs::sftp_read_chunk,
             fs::local_read_text,
             fs::local_write_text,
             fs::local_read_binary,
+            fs::local_read_chunk,
+            update::github_check_update,
+            update::download_github_update,
+            update::update_download_size,
+            update::open_external_url,
+            update::apply_update,
             fs::transfer_cancel,
             fs::log_tail,
             fs::log_open_hint,

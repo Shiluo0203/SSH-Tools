@@ -34,7 +34,8 @@ pub struct FsEntry {
 }
 
 const MAX_EDIT_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_CLOUD_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_CLOUD_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_CLOUD_CHUNK: u32 = 16 * 1024 * 1024;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +43,14 @@ pub struct BinaryFile {
     pub name: String,
     pub data_b64: String,
     pub size: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChunk {
+    pub data_b64: String,
+    pub total_size: u64,
+    pub read: usize,
 }
 
 fn binary_file_from_bytes(path: &str, bytes: Vec<u8>) -> Result<BinaryFile, String> {
@@ -732,6 +741,73 @@ pub async fn sftp_read_binary(
     binary_file_from_bytes(&path, bytes)
 }
 
+fn cloud_size_guard(total: u64) -> Result<(), String> {
+    if total > MAX_CLOUD_BYTES {
+        return Err(format!(
+            "点云文件超过 {} MB，暂不支持预览",
+            MAX_CLOUD_BYTES / 1024 / 1024
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sftp_read_chunk(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+    offset: u64,
+    len: u32,
+) -> Result<FileChunk, String> {
+    if len == 0 || len > MAX_CLOUD_CHUNK {
+        return Err(format!("无效的分块大小：{len}"));
+    }
+    let sftp = sftp_for(&state, host_id).await?;
+    let meta = sftp
+        .metadata(path.as_str())
+        .await
+        .map_err(|e| format!("读取 {path} 失败：{e}"))?;
+    if meta.file_type().is_dir() {
+        let _ = sftp.close().await;
+        return Err("目录不能作为点云文件预览".to_string());
+    }
+    let total = meta.size.unwrap_or(0);
+    if let Err(e) = cloud_size_guard(total) {
+        let _ = sftp.close().await;
+        return Err(e);
+    }
+    if offset >= total {
+        let _ = sftp.close().await;
+        return Ok(FileChunk { data_b64: String::new(), total_size: total, read: 0 });
+    }
+    let want = (total - offset).min(len as u64) as usize;
+    let mut remote = sftp
+        .open(path.as_str())
+        .await
+        .map_err(|e| format!("打开远程文件失败：{e}"))?;
+    remote
+        .seek(SeekFrom::Start(offset))
+        .await
+        .map_err(|e| format!("定位远程文件失败：{e}"))?;
+    let mut bytes = Vec::with_capacity(want);
+    let mut buf = [0u8; 64 * 1024];
+    while bytes.len() < want {
+        let take = (want - bytes.len()).min(buf.len());
+        let n = remote
+            .read(&mut buf[..take])
+            .await
+            .map_err(|e| format!("读取远程文件失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    let _ = sftp.close().await;
+    let read = bytes.len();
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(FileChunk { data_b64, total_size: total, read })
+}
+
 #[tauri::command]
 pub async fn sftp_write_text(
     state: State<'_, SshState>,
@@ -1109,6 +1185,47 @@ pub async fn local_read_binary(path: String) -> Result<BinaryFile, String> {
         .await
         .map_err(|e| format!("读取文件失败：{e}"))?;
     binary_file_from_bytes(&path, bytes)
+}
+
+#[tauri::command]
+pub async fn local_read_chunk(path: String, offset: u64, len: u32) -> Result<FileChunk, String> {
+    if len == 0 || len > MAX_CLOUD_CHUNK {
+        return Err(format!("无效的分块大小：{len}"));
+    }
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| format!("读取 {path} 失败：{e}"))?;
+    if meta.is_dir() {
+        return Err("目录不能作为点云文件预览".to_string());
+    }
+    let total = meta.len();
+    cloud_size_guard(total)?;
+    if offset >= total {
+        return Ok(FileChunk { data_b64: String::new(), total_size: total, read: 0 });
+    }
+    let want = (total - offset).min(len as u64) as usize;
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| format!("打开文件失败：{e}"))?;
+    file.seek(SeekFrom::Start(offset))
+        .await
+        .map_err(|e| format!("定位文件失败：{e}"))?;
+    let mut bytes = vec![0u8; want];
+    let mut filled = 0usize;
+    while filled < want {
+        let n = file
+            .read(&mut bytes[filled..])
+            .await
+            .map_err(|e| format!("读取文件失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    bytes.truncate(filled);
+    let read = bytes.len();
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(FileChunk { data_b64, total_size: total, read })
 }
 
 #[tauri::command]

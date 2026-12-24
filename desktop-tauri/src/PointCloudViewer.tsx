@@ -18,11 +18,14 @@ export interface CloudTarget {
   name: string;
 }
 
-interface BinaryFile {
-  name: string;
+interface FileChunk {
   dataB64: string;
-  size: number;
+  totalSize: number;
+  read: number;
 }
+
+const CLOUD_CHUNK_BYTES = 8 * 1024 * 1024;
+const MAX_CLOUD_BYTES_CLIENT = 512 * 1024 * 1024;
 
 interface MeasureInfo {
   a: number;
@@ -124,6 +127,7 @@ export default function PointCloudViewer({
   const [stats, setStats] = useState<CloudStats | null>(null);
   const [colorMode, setColorMode] = useState<ColorMode>("height");
   const [fileSize, setFileSize] = useState(0);
+  const [loadNote, setLoadNote] = useState("读取并解析点云…");
   const [picks, setPicks] = useState<[number | null, number | null]>([null, null]);
   const [measure, setMeasure] = useState<MeasureInfo | null>(null);
   const [renderKind, setRenderKind] = useState<"webgl" | "canvas" | "">("");
@@ -145,19 +149,61 @@ export default function PointCloudViewer({
     setMeasure(null);
     setPicks([null, null]);
     pickRef.current = { a: null, b: null };
-    setLoading(true);
+    setFileSize(0);
+    setLoadNote("正在读取点云…");
     (async () => {
       try {
-        const file =
-          target.mode === "remote"
-            ? await invoke<BinaryFile>("sftp_read_binary", {
-                hostId: target.hostId ?? 0,
-                path: target.path,
-              })
-            : await invoke<BinaryFile>("local_read_binary", { path: target.path });
+        const readAll = async () => {
+          let offset = 0;
+          let total = 0;
+          let out: Uint8Array | null = null;
+          while (true) {
+            const chunk =
+              target.mode === "remote"
+                ? await invoke<FileChunk>("sftp_read_chunk", {
+                    hostId: target.hostId ?? 0,
+                    path: target.path,
+                    offset,
+                    len: CLOUD_CHUNK_BYTES,
+                  })
+                : await invoke<FileChunk>("local_read_chunk", {
+                    path: target.path,
+                    offset,
+                    len: CLOUD_CHUNK_BYTES,
+                  });
+            if (my !== seqRef.current) throw new Error("__cancelled__");
+            if (!out) {
+              total = chunk.totalSize || 0;
+              if (!total) throw new Error("无法获取点云文件大小");
+              if (total > MAX_CLOUD_BYTES_CLIENT) {
+                throw new Error(
+                  `点云文件超过 ${MAX_CLOUD_BYTES_CLIENT / 1024 / 1024} MB，暂不支持预览`
+                );
+              }
+              out = new Uint8Array(total);
+            }
+            const part = base64ToBytes(chunk.dataB64);
+            if (offset + part.length > out.length) {
+              throw new Error("点云文件在读取过程中发生变化，请重试");
+            }
+            out.set(part, offset);
+            offset += part.length;
+            if (part.length === 0) break;
+            const pct = total > 0 ? Math.min(100, Math.round((offset / total) * 100)) : 0;
+            setLoadNote(`正在读取 ${formatSize(total)}（${pct}%）…`);
+            if (offset >= total) break;
+          }
+          if (!out) throw new Error("读取点云文件失败：没有数据");
+          return { bytes: out, size: total };
+        };
+        const { bytes, size } = await readAll();
         if (my !== seqRef.current) return;
-        const bytes = base64ToBytes(file.dataB64);
-        const cloud = parsePointCloud(target.name || file.name, bytes);
+        setFileSize(size || bytes.length);
+        setLoadNote(`正在解析 ${formatSize(size || bytes.length)} 点云…`);
+        // 先让加载文案刷新，再执行大文件解析
+        await new Promise((r) => setTimeout(r, 0));
+        if (my !== seqRef.current) return;
+        const cloud = parsePointCloud(target.name || target.path, bytes);
         if (my !== seqRef.current) return;
         const st = computeCloudStats(cloud);
         cameraRef.current = {
@@ -166,13 +212,14 @@ export default function PointCloudViewer({
           dist: st.radius * 2.8,
           target: [...st.center] as [number, number, number],
         };
-        setFileSize(file.size || bytes.length);
+        setFileSize(size || bytes.length);
         setData(cloud);
         setStats(st);
         setColorMode("height");
         setLoading(false);
       } catch (e: any) {
         if (my !== seqRef.current) return;
+        if (String(e?.message ?? e) === "__cancelled__") return;
         const msg = String(e?.message ?? e);
         setError(msg);
         setLoading(false);
@@ -670,7 +717,7 @@ export default function PointCloudViewer({
       </div>
 
       <div className="pc-stage" ref={stageRef}>
-        {loading && <div className="pc-state">读取并解析点云…</div>}
+        {loading && <div className="pc-state">{loadNote}</div>}
         {!loading && error && (
           <div className="pc-state err">
             <div>{error}</div>

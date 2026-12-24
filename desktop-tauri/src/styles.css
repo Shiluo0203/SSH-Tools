@@ -3354,7 +3354,7 @@ body {
 .tn-foot-note { margin-right: auto; font-size: 11px; color: var(--faint); }
 
 /* 关于弹窗 */
-.about-dlg { width: 460px; }
+.about-dlg { width: min(540px, calc(100vw - 40px)); }
 .about-brand {
   display: flex;
   align-items: center;
@@ -3406,6 +3406,51 @@ body {
   border-radius: 5px;
   padding: 1px 5px;
 }
+.about-update {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #f7fbf9 0%, #ffffff 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.about-update-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.about-update-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.about-update-sub { margin-top: 2px; font-size: 11px; color: var(--muted); }
+.about-update-check { flex: 0 0 auto; height: 28px; padding: 0 12px; font-size: 12px; }
+.about-update-card {
+  border-radius: 8px;
+  border: 1px solid #d8ebe5;
+  background: #fff;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.about-update-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.about-update-line b { color: var(--accent-strong); font-weight: 700; }
+.about-update-cur { flex: 0 0 auto; font-size: 11px; color: var(--faint); }
+.about-update-notes {
+  max-height: 112px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  background: var(--surface-muted);
+  border-radius: 6px;
+  padding: 7px 8px;
+}
+.about-update-meta { font-size: 10.5px; color: var(--faint); word-break: break-all; }
+.about-update-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.about-update-actions .btn-primary,
+.about-update-actions .btn-ghost { height: 28px; padding: 0 12px; font-size: 12px; }
+.about-update-msg { font-size: 11.5px; line-height: 1.55; padding: 7px 9px; border-radius: 7px; word-break: break-word; }
+.about-update-msg.ok { color: #0b5f54; background: #e8f3ef; }
+.about-update-msg.err { color: #a33a2b; background: #fbebe7; }
 
 
 /* ===== 常用命令 / 目录书签（2026-12-08） ===== */
