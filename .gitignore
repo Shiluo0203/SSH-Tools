@@ -16,6 +16,7 @@ release/SSHTools-0.3.42.exe
 release/SSHTools-0.3.43.exe
 release/SSHTools-0.3.44.exe
 release/SSHTools-0.3.45.exe
+release/SSHTools-0.3.46.exe
 linux/SSHTools-0.3.37-amd64.deb
 linux/SSHTools-0.3.38-amd64.deb
 linux/SSHTools-0.3.39-amd64.deb
@@ -25,6 +26,7 @@ linux/SSHTools-0.3.42-amd64.deb
 linux/SSHTools-0.3.43-amd64.deb
 linux/SSHTools-0.3.44-amd64.deb
 linux/SSHTools-0.3.45-amd64.deb
+linux/SSHTools-0.3.46-amd64.deb
 
 # OS / editor files
 .DS_Store

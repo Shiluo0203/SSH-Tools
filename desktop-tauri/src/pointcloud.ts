@@ -63,6 +63,23 @@ class PointCollector {
     this.stride = totalHint > MAX_RENDER_POINTS ? Math.ceil(totalHint / MAX_RENDER_POINTS) : 1;
   }
 
+  pushSampled(
+    x: number,
+    y: number,
+    z: number,
+    rgb?: [number, number, number] | null,
+    intensity?: number | null
+  ) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+    if (rgb) this.hasRgb = true;
+    if (typeof intensity === "number" && Number.isFinite(intensity)) this.hasIntensity = true;
+    if (this.pos.length / 3 >= MAX_RENDER_POINTS) return;
+    this.pos.push(x, y, z);
+    if (rgb) this.rgb.push(clampByte(rgb[0]), clampByte(rgb[1]), clampByte(rgb[2]));
+    else this.rgb.push(0, 0, 0);
+    this.inten.push(typeof intensity === "number" && Number.isFinite(intensity) ? intensity : 0);
+  }
+
   add(x: number, y: number, z: number, rgb?: [number, number, number] | null, intensity?: number | null) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
     const i = this.seen++;
@@ -647,7 +664,9 @@ function parsePcd(bytes: Uint8Array): CloudData {
   } else if (dataMode === "binary") {
     const dv = new DataView(bytes.buffer, bytes.byteOffset + dataLineEnd, bytes.byteLength - dataLineEnd);
     const maxPoints = Math.min(points, Math.floor(dv.byteLength / Math.max(1, recordSize)));
-    for (let i = 0; i < maxPoints; i++) {
+    // 大点云直接按采样步长跳读，避免对每个原始点都执行字段解码
+    const stride = Math.max(1, Math.ceil(maxPoints / MAX_RENDER_POINTS));
+    for (let i = 0; i < maxPoints; i += stride) {
       const base = i * recordSize;
       if (base + recordSize > dv.byteLength) break;
       const x = pcdReadScalar(dv, base + fx.offset, fx);
@@ -663,8 +682,9 @@ function parsePcd(bytes: Uint8Array): CloudData {
         rgb = [(packed >> 16) & 0xff, (packed >> 8) & 0xff, packed & 0xff];
       }
       const intensity = fIntensity ? pcdReadScalar(dv, base + fIntensity.offset, fIntensity) : null;
-      col.add(x, y, z, rgb, intensity);
+      col.pushSampled(x, y, z, rgb, intensity);
     }
+    col.seen = points;
   } else {
     // PCD binary_compressed：4 字节压缩长度 + 4 字节解压长度 + LZF 压缩数据；
     // 解压后按“字段优先”排列（所有点的 x、再所有点的 y、...）。
@@ -704,7 +724,8 @@ function parsePcd(bytes: Uint8Array): CloudData {
       const field = fields[fieldIdx];
       return pcdReadScalar(dv, fieldStart[fieldIdx] + pointIdx * fieldStride[fieldIdx] + sub * field.size, field);
     };
-    for (let i = 0; i < points; i++) {
+    const stride = Math.max(1, Math.ceil(points / MAX_RENDER_POINTS));
+    for (let i = 0; i < points; i += stride) {
       const x = readAt(xi, i);
       const y = readAt(yi, i);
       const z = readAt(zi, i);
@@ -715,8 +736,9 @@ function parsePcd(bytes: Uint8Array): CloudData {
         rgb = pcdRgbFromPacked(packed, rf.type);
       }
       const intensity = ii >= 0 ? readAt(ii, i) : null;
-      col.add(x, y, z, rgb, intensity);
+      col.pushSampled(x, y, z, rgb, intensity);
     }
+    col.seen = points;
   }
   const data = col.finish("PCD");
   data.totalCount = points;

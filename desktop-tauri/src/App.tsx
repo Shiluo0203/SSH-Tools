@@ -1785,7 +1785,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.46</span>
+          <span className="sb-item sb-muted">v0.3.47</span>
         </footer>
       </section>
 
@@ -2537,7 +2537,7 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.46</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.47</div>
               </div>
             </div>
             <div className="about-body">
@@ -2557,7 +2557,7 @@ export default function App() {
                 <div className="about-update-head">
                   <div>
                     <div className="about-update-title">GitHub 直连更新</div>
-                    <div className="about-update-sub">从 Shiluo0203/SSH-Tools 的最新 Release 获取安装包</div>
+                    <div className="about-update-sub">从 GitHub 最新 Release 获取安装包</div>
                   </div>
                   <button
                     className="btn-ghost about-update-check"
@@ -2720,7 +2720,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.46</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.47</p>
             </div>
           </div>
           <div className="start-actions">

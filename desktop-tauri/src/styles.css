@@ -2673,7 +2673,7 @@ body {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .start-hint { margin-top: 10px; font-size: 11px; color: var(--faint); }
-.start-card-about { width: min(600px, 100%); gap: 16px; }
+.start-card-about { width: min(1000px, 100%); gap: 16px; overflow-x: auto; }
 .start-about {
   display: grid;
   padding: 5px 0;
@@ -2687,16 +2687,18 @@ body {
   padding: 8px 2px;
   font-size: 12px;
   line-height: 1.65;
+  white-space: nowrap;
 }
 .start-about-row > span:first-child { color: var(--faint); }
 .start-about-row > span:last-child { color: var(--text-muted); }
 .start-hints {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px 16px;
   color: var(--faint);
   font-size: 11px;
+  white-space: nowrap;
 }
 .start-hints span { display: inline-flex; align-items: center; gap: 5px; }
 .start-hints kbd,

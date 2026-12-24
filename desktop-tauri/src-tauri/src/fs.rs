@@ -751,20 +751,27 @@ fn cloud_size_guard(total: u64) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn sftp_read_chunk(
-    state: State<'_, SshState>,
+fn cloud_chunk_response(total: u64, bytes: Vec<u8>) -> tauri::ipc::Response {
+    // 原始二进制 IPC：前 8 字节为小端文件总大小，后面是当前分块数据
+    let mut payload = Vec::with_capacity(8 + bytes.len());
+    payload.extend_from_slice(&total.to_le_bytes());
+    payload.extend_from_slice(&bytes);
+    tauri::ipc::Response::new(payload)
+}
+
+async fn sftp_read_chunk_inner(
+    state: &SshState,
     host_id: i64,
-    path: String,
+    path: &str,
     offset: u64,
     len: u32,
-) -> Result<FileChunk, String> {
+) -> Result<(u64, Vec<u8>), String> {
     if len == 0 || len > MAX_CLOUD_CHUNK {
         return Err(format!("无效的分块大小：{len}"));
     }
-    let sftp = sftp_for(&state, host_id).await?;
+    let sftp = sftp_for(state, host_id).await?;
     let meta = sftp
-        .metadata(path.as_str())
+        .metadata(path)
         .await
         .map_err(|e| format!("读取 {path} 失败：{e}"))?;
     if meta.file_type().is_dir() {
@@ -778,11 +785,11 @@ pub async fn sftp_read_chunk(
     }
     if offset >= total {
         let _ = sftp.close().await;
-        return Ok(FileChunk { data_b64: String::new(), total_size: total, read: 0 });
+        return Ok((total, Vec::new()));
     }
     let want = (total - offset).min(len as u64) as usize;
     let mut remote = sftp
-        .open(path.as_str())
+        .open(path)
         .await
         .map_err(|e| format!("打开远程文件失败：{e}"))?;
     remote
@@ -791,6 +798,7 @@ pub async fn sftp_read_chunk(
         .map_err(|e| format!("定位远程文件失败：{e}"))?;
     let mut bytes = Vec::with_capacity(want);
     let mut buf = [0u8; 64 * 1024];
+    let mut since_pause = 0usize;
     while bytes.len() < want {
         let take = (want - bytes.len()).min(buf.len());
         let n = remote
@@ -801,11 +809,45 @@ pub async fn sftp_read_chunk(
             break;
         }
         bytes.extend_from_slice(&buf[..n]);
+        since_pause += n;
+        // 大点云连续拉取时给同一条 SSH 连接留出调度空隙，避免设备延迟探针被传输淹没
+        if since_pause >= 1024 * 1024 {
+            since_pause = 0;
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
     }
     let _ = sftp.close().await;
+    Ok((total, bytes))
+}
+
+#[tauri::command]
+pub async fn sftp_read_chunk(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+    offset: u64,
+    len: u32,
+) -> Result<FileChunk, String> {
+    let (total_size, bytes) = sftp_read_chunk_inner(&state, host_id, &path, offset, len).await?;
     let read = bytes.len();
     let data_b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(FileChunk { data_b64, total_size: total, read })
+    Ok(FileChunk {
+        data_b64,
+        total_size,
+        read,
+    })
+}
+
+#[tauri::command]
+pub async fn sftp_read_chunk_raw(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+    offset: u64,
+    len: u32,
+) -> Result<tauri::ipc::Response, String> {
+    let (total_size, bytes) = sftp_read_chunk_inner(&state, host_id, &path, offset, len).await?;
+    Ok(cloud_chunk_response(total_size, bytes))
 }
 
 #[tauri::command]
@@ -1187,12 +1229,15 @@ pub async fn local_read_binary(path: String) -> Result<BinaryFile, String> {
     binary_file_from_bytes(&path, bytes)
 }
 
-#[tauri::command]
-pub async fn local_read_chunk(path: String, offset: u64, len: u32) -> Result<FileChunk, String> {
+async fn local_read_chunk_inner(
+    path: &str,
+    offset: u64,
+    len: u32,
+) -> Result<(u64, Vec<u8>), String> {
     if len == 0 || len > MAX_CLOUD_CHUNK {
         return Err(format!("无效的分块大小：{len}"));
     }
-    let meta = tokio::fs::metadata(&path)
+    let meta = tokio::fs::metadata(path)
         .await
         .map_err(|e| format!("读取 {path} 失败：{e}"))?;
     if meta.is_dir() {
@@ -1201,10 +1246,10 @@ pub async fn local_read_chunk(path: String, offset: u64, len: u32) -> Result<Fil
     let total = meta.len();
     cloud_size_guard(total)?;
     if offset >= total {
-        return Ok(FileChunk { data_b64: String::new(), total_size: total, read: 0 });
+        return Ok((total, Vec::new()));
     }
     let want = (total - offset).min(len as u64) as usize;
-    let mut file = tokio::fs::File::open(&path)
+    let mut file = tokio::fs::File::open(path)
         .await
         .map_err(|e| format!("打开文件失败：{e}"))?;
     file.seek(SeekFrom::Start(offset))
@@ -1223,9 +1268,29 @@ pub async fn local_read_chunk(path: String, offset: u64, len: u32) -> Result<Fil
         filled += n;
     }
     bytes.truncate(filled);
+    Ok((total, bytes))
+}
+
+#[tauri::command]
+pub async fn local_read_chunk(path: String, offset: u64, len: u32) -> Result<FileChunk, String> {
+    let (total_size, bytes) = local_read_chunk_inner(&path, offset, len).await?;
     let read = bytes.len();
     let data_b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(FileChunk { data_b64, total_size: total, read })
+    Ok(FileChunk {
+        data_b64,
+        total_size,
+        read,
+    })
+}
+
+#[tauri::command]
+pub async fn local_read_chunk_raw(
+    path: String,
+    offset: u64,
+    len: u32,
+) -> Result<tauri::ipc::Response, String> {
+    let (total_size, bytes) = local_read_chunk_inner(&path, offset, len).await?;
+    Ok(cloud_chunk_response(total_size, bytes))
 }
 
 #[tauri::command]

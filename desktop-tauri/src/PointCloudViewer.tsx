@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  base64ToBytes,
   buildColors,
   computeCloudStats,
   parsePointCloud,
@@ -18,14 +17,16 @@ export interface CloudTarget {
   name: string;
 }
 
-interface FileChunk {
-  dataB64: string;
-  totalSize: number;
-  read: number;
-}
-
-const CLOUD_CHUNK_BYTES = 8 * 1024 * 1024;
+const CLOUD_CHUNK_BYTES = 16 * 1024 * 1024;
 const MAX_CLOUD_BYTES_CLIENT = 512 * 1024 * 1024;
+
+function rawChunkBytes(resp: ArrayBuffer | Uint8Array | number[]): Uint8Array {
+  if (resp instanceof ArrayBuffer) return new Uint8Array(resp);
+  if (ArrayBuffer.isView(resp)) {
+    return new Uint8Array(resp.buffer, resp.byteOffset, resp.byteLength);
+  }
+  return new Uint8Array(resp);
+}
 
 interface MeasureInfo {
   a: number;
@@ -158,22 +159,26 @@ export default function PointCloudViewer({
           let total = 0;
           let out: Uint8Array | null = null;
           while (true) {
-            const chunk =
+            const resp =
               target.mode === "remote"
-                ? await invoke<FileChunk>("sftp_read_chunk", {
+                ? await invoke<ArrayBuffer | Uint8Array | number[]>("sftp_read_chunk_raw", {
                     hostId: target.hostId ?? 0,
                     path: target.path,
                     offset,
                     len: CLOUD_CHUNK_BYTES,
                   })
-                : await invoke<FileChunk>("local_read_chunk", {
+                : await invoke<ArrayBuffer | Uint8Array | number[]>("local_read_chunk_raw", {
                     path: target.path,
                     offset,
                     len: CLOUD_CHUNK_BYTES,
                   });
             if (my !== seqRef.current) throw new Error("__cancelled__");
+            const rawBytes = rawChunkBytes(resp);
+            if (rawBytes.byteLength < 8) throw new Error("读取点云分块返回数据异常");
+            const dv = new DataView(rawBytes.buffer, rawBytes.byteOffset, 8);
+            const chunkTotal = dv.getUint32(0, true) + dv.getUint32(4, true) * 4294967296;
             if (!out) {
-              total = chunk.totalSize || 0;
+              total = chunkTotal || 0;
               if (!total) throw new Error("无法获取点云文件大小");
               if (total > MAX_CLOUD_BYTES_CLIENT) {
                 throw new Error(
@@ -182,7 +187,7 @@ export default function PointCloudViewer({
               }
               out = new Uint8Array(total);
             }
-            const part = base64ToBytes(chunk.dataB64);
+            const part = rawBytes.subarray(8);
             if (offset + part.length > out.length) {
               throw new Error("点云文件在读取过程中发生变化，请重试");
             }
