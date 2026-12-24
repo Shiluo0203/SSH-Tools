@@ -1,6 +1,6 @@
 [package]
 name = "sshtools"
-version = "0.3.50"
+version = "0.3.51"
 description = "SSH Tools Desktop"
 edition = "2021"
 rust-version = "1.89"

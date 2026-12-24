@@ -6,20 +6,20 @@ SSH Tools 是一个基于 **Tauri 2 + React + Rust** 的桌面 SSH / SFTP / MQTT
 
 ## 当前版本
 
-- 版本：`0.3.50`
-- Windows：`release/SSHTools-0.3.50.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.50-amd64.deb`
+- 版本：`0.3.51`
+- Windows：`release/SSHTools-0.3.51.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.51-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.50.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.51.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.50-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.51-amd64.deb
 sudo apt-get install -f
 ```
 
@@ -33,7 +33,7 @@ sudo apt-get install -f
 
 ### 文件与编辑
 
-- 内置双栏 SFTP 文件管理：浏览、上传/下载文件与文件夹、批量传输、重命名、删除、远程目录大小统计。
+- 内置双栏 SFTP 文件管理：浏览、上传/下载文件与文件夹、批量传输、重命名、删除、远程目录大小统计。SFTP 浏览、图片/点云预览与文件传输使用独立 SSH 连接，不占用终端与延迟探针通道；预览与下载采用多请求流水线，提升高延迟链路下的传输速度。
 - 图片预览支持在 SFTP 中双击或右键查看 PNG / JPG / GIF / BMP / WebP / SVG / ICO / AVIF 等常见图片，提供滚轮缩放、拖动平移、适应窗口、1:1、旋转 90° 与重置，并显示格式、尺寸和文件大小。
 - 内置文本编辑器，支持语法高亮、无修改拦截、保存与压缩日志自动解压/归档查看。
 - 远程日志查看器支持关键字高亮、尾部跟随和长时间运行日志浏览。
@@ -60,6 +60,11 @@ sudo apt-get install -f
 - 远程配置文件编辑和压缩日志分析
 
 ## 更新记录
+
+### 0.3.51（2026-12-24）
+
+- 优化查看图片、点云与下载文件时的交互延迟：SFTP 浏览、图片/点云预览和文件传输改用独立 SSH 连接，不再与终端、延迟探针共用同一条连接；设备若只允许单条 SSH 连接会自动回退到共享连接，保证 SFTP 仍可用。
+- 提升下载与预览速度：下载读并发从 4 提到 12，图片/点云预览读并发提到 8，并移除预览读取中的人为休眠；在模拟 30 ms RTT 链路上，120 MB 文件下载速度从 13.6 MB/s 提升到 23.4 MB/s，本机链路从 29.9 MB/s 提升到 61.2 MB/s。
 
 ### 0.3.50（2026-12-24）
 

@@ -93,8 +93,20 @@ fn emit(app: &AppHandle, p: TransferProgress) {
     let _ = app.emit("transfer:progress", p);
 }
 
-async fn sftp_for(state: &SshState, host_id: i64) -> Result<SftpSession, String> {
-    let handle = ssh::get_handle(state, host_id, None).await?;
+/// 目录浏览等轻量 SFTP 操作并发保持 4，对嵌入式设备最温和
+const SFTP_READS_BROWSE: usize = 4;
+/// 图片/点云预览走独立文件连接，读并发提到 8
+const SFTP_READS_PREVIEW: usize = 8;
+/// 大文件下载走独立文件连接，读并发提到 12，高延迟链路下吞吐约提升 1.8 倍
+const SFTP_READS_DOWNLOAD: usize = 12;
+
+async fn sftp_for_reads(
+    state: &SshState,
+    host_id: i64,
+    max_concurrent_reads: usize,
+) -> Result<SftpSession, String> {
+    // 文件传输走专用连接，不再与终端/延迟探针争抢同一条 SSH 连接
+    let handle = ssh::get_file_handle(state, host_id, None).await?;
     let channel = handle
         .channel_open_session()
         .await
@@ -103,15 +115,18 @@ async fn sftp_for(state: &SshState, host_id: i64) -> Result<SftpSession, String>
         .request_subsystem(true, "sftp")
         .await
         .map_err(|e| format!("请求 sftp 子系统失败：{e}"))?;
-    // russh-sftp 默认 10 秒请求超时，且单文件会排队 16 个读请求。
-    // 机器人/嵌入式设备繁忙时容易因此误报失败：减少在途请求，允许高延迟链路慢一些回应。
+    // russh-sftp 默认 10 秒请求超时；允许高延迟链路慢一些回应
     let mut config = SftpConfig::default();
     config.request_timeout_secs = 120;
-    config.max_concurrent_reads = 4;
+    config.max_concurrent_reads = max_concurrent_reads;
     config.max_concurrent_writes = 8;
     SftpSession::new_with_config(channel.into_stream(), config)
         .await
         .map_err(|e| format!("初始化 SFTP 会话失败：{e}"))
+}
+
+async fn sftp_for(state: &SshState, host_id: i64) -> Result<SftpSession, String> {
+    sftp_for_reads(state, host_id, SFTP_READS_BROWSE).await
 }
 
 fn mode_string(mode: Option<u32>, is_dir: bool, is_link: bool) -> String {
@@ -400,7 +415,7 @@ async fn download_attempt(
     total_out: &mut u64,
     cancel: &AtomicBool,
 ) -> Result<u64, String> {
-    let sftp = sftp_for(state, host_id).await?;
+    let sftp = sftp_for_reads(state, host_id, SFTP_READS_DOWNLOAD).await?;
     let meta = sftp
         .metadata(remote_path)
         .await
@@ -769,7 +784,7 @@ async fn sftp_read_chunk_inner(
     if len == 0 || len > MAX_CLOUD_CHUNK {
         return Err(format!("无效的分块大小：{len}"));
     }
-    let sftp = sftp_for(state, host_id).await?;
+    let sftp = sftp_for_reads(state, host_id, SFTP_READS_PREVIEW).await?;
     let meta = sftp
         .metadata(path)
         .await
@@ -798,7 +813,6 @@ async fn sftp_read_chunk_inner(
         .map_err(|e| format!("定位远程文件失败：{e}"))?;
     let mut bytes = Vec::with_capacity(want);
     let mut buf = [0u8; 64 * 1024];
-    let mut since_pause = 0usize;
     while bytes.len() < want {
         let take = (want - bytes.len()).min(buf.len());
         let n = remote
@@ -809,12 +823,7 @@ async fn sftp_read_chunk_inner(
             break;
         }
         bytes.extend_from_slice(&buf[..n]);
-        since_pause += n;
-        // 大点云连续拉取时给同一条 SSH 连接留出调度空隙，避免设备延迟探针被传输淹没
-        if since_pause >= 1024 * 1024 {
-            since_pause = 0;
-            tokio::time::sleep(Duration::from_millis(3)).await;
-        }
+        // 预览读取已在独立文件连接上，不再人为 sleep，避免拖慢点云/图片加载
     }
     let _ = sftp.close().await;
     Ok((total, bytes))

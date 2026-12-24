@@ -1,11 +1,11 @@
 //! SSH 连接层：连接池 + 密码/私钥认证 + PTY 会话 + 一次性命令
 //!
 //! 与旧版 PySide6 版的差别：
-//! - 所有能力（终端、SFTP、日志、设备状态）共用同一条 SSH 连接，避免每条短命令都重新握手
+//! - 终端/日志/延迟探针共用交互连接，SFTP 使用独立连接，互不抢占带宽
 //! - 支持私钥认证（私钥内容或本地私钥路径 + 口令）
 //! - exec 同时分离 stdout / stderr，日志读取不会被警告污染
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -48,10 +48,16 @@ pub type SessionSlot = (Sender, String);
 #[derive(Clone, Default)]
 pub struct SshState {
     pub sessions: Arc<StdMutex<HashMap<String, SessionSlot>>>,
-    /// host_id -> 已认证连接（终端 / SFTP / 日志 / 状态采集共用）
+    /// host_id -> 已认证交互连接（终端 / 日志 / 状态采集 / 延迟探针共用）
     pub handles: Arc<TokioMutex<HashMap<i64, SshHandle>>>,
     /// host_id -> 为该连接保活的跳板机连接（目标连接依赖这些通道，不能提前释放）
     pub chains: Arc<TokioMutex<HashMap<i64, Vec<SshHandle>>>>,
+    /// host_id -> 专用文件连接（SFTP 浏览 / 图片点云预览 / 下载上传，与交互连接隔离）
+    pub file_handles: Arc<TokioMutex<HashMap<i64, SshHandle>>>,
+    /// host_id -> 专用文件连接依赖的跳板机连接
+    pub file_chains: Arc<TokioMutex<HashMap<i64, Vec<SshHandle>>>>,
+    /// 只允许单条 SSH 连接的设备：标记后退回共享交互连接，避免反复建连失败
+    pub file_shared: Arc<StdMutex<HashSet<i64>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -256,6 +262,45 @@ pub async fn get_handle(
     state.chains.lock().await.insert(host_id, chain);
     state.handles.lock().await.insert(host_id, handle.clone());
     Ok(handle)
+}
+
+/// 取一条专用文件连接：SFTP 浏览、图片/点云预览与下载上传都走这里，
+/// 与终端、日志、延迟探针所在连接分开，避免大流量阻塞交互。
+/// 若设备限制只能建立一条 SSH 连接，则自动退回共享连接，保证 SFTP 仍可用。
+pub async fn get_file_handle(
+    state: &SshState,
+    host_id: i64,
+    password: Option<String>,
+) -> Result<SshHandle, String> {
+    if state.file_shared.lock().unwrap().contains(&host_id) {
+        return get_handle(state, host_id, password).await;
+    }
+    {
+        let pool = state.file_handles.lock().await;
+        if let Some(h) = pool.get(&host_id) {
+            if !h.is_closed() {
+                return Ok(h.clone());
+            }
+        }
+    }
+    state.file_handles.lock().await.remove(&host_id);
+    state.file_chains.lock().await.remove(&host_id);
+
+    let host = db::get_host(host_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("主机 id={host_id} 不存在"))?;
+    match connect_with_chain(&host, password.as_deref()).await {
+        Ok((handle, chain)) => {
+            state.file_chains.lock().await.insert(host_id, chain);
+            state.file_handles.lock().await.insert(host_id, handle.clone());
+            Ok(handle)
+        }
+        Err(e) => {
+            eprintln!("[ssh] 主机 {host_id} 专用文件连接建立失败，回退共享连接：{e}");
+            state.file_shared.lock().unwrap().insert(host_id);
+            get_handle(state, host_id, password).await
+        }
+    }
 }
 
 async fn open_channel(handle: &SshHandle) -> Result<russh::Channel<client::Msg>, String> {
