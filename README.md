@@ -4,33 +4,45 @@ SSH Tools 是一个基于 Tauri 2 + React + Rust 的桌面 SSH / SFTP / MQTT 工
 
 ## 当前版本
 
-- 版本：`0.3.44`
-- Windows：`release/SSHTools-0.3.44.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.44-amd64.deb`
+- 版本：`0.3.45`
+- Windows：`release/SSHTools-0.3.45.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.45-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.44.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.45.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.44-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.45-amd64.deb
 sudo apt-get install -f
 ```
 
 ## 功能
 
-- SSH 终端（含主机分组、密钥/密码认证、跳板机）
+- SSH 终端（含主机分组、密钥/密码认证、多级跳板机）
+- 终端效率增强（快捷指令面板 Ctrl+Shift+P、主机启动自动执行命令、标签复制与左右分屏）
 - SFTP 文件管理（单文件/批量下载、上传文件与文件夹、重命名、删除、远程目录大小）
+- 3D 点云预览（.pcd / .ply / .xyz / .xyzi / .pts，支持旋转缩放、着色模式切换与点选测距）
+- 机内板卡模板（配置并套用子板卡预置模板，一键生成整机板卡拓扑并挂接跳板机）
 - 远程日志查看与关键字高亮
 - MQTT Broker 管理与发布/订阅
 - 端口转发
 - 内置文本编辑器与快捷命令
 
 ## 更新记录
+
+### 0.3.45（2026-12-24）
+
+- 新增 3D 点云预览：SFTP 内双击或右键 `.pcd/.ply/.xyz/.xyzi/.pts` 文件即可打开，支持 WebGL（不可用时回退 Canvas 2D）、左键旋转、右键/Shift 平移、滚轮缩放、高度/强度/RGB/单色着色切换与点选两点测距。
+- 新增终端效率增强：快捷指令面板支持 `Ctrl+Shift+P` 按需唤起与搜索/键盘执行；主机可配置“启动命令”，终端连接成功后按行自动执行；标签栏与标签右键支持左右分屏，分屏时点击标签自动互换左右位置。
+- 新增机内板卡模板：资源树底部、主机右键菜单与命令面板可打开模板配置，预置整机板卡模板并支持增删改；套用到主机时可在指定分组批量生成子板卡主机，并可选择把目标主机挂接为子板卡跳板机。
+- 优化“新建主机”弹窗中的跳板机链区域：改为紧凑的行内链式标签与添加下拉，补齐跳板机逐级跳转说明及“已被 N 台主机作为跳板机”挂接提示，并新增主机启动命令配置。
+- 新增后端二进制读取命令 `sftp_read_binary` / `local_read_binary`（限制 64 MB）与主机表 `startup_commands` 字段自动迁移。
+- 验收修复：PCD 文件头按独立 `DATA` 行解析（兼容注释含 `Data` 的常见文件头）；修复 WebKitGTK 下点云首帧不显示、切换着色/解析失败残留上一份画面；跳板机链下拉固定宽度不换行，主机弹窗底部按钮固定可见；编辑主机留空密码/密钥时保留已保存凭据。
 
 ### 0.3.44
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FsEntry, formatSize, formatTime, isLogLikePath, parentLocal, parentRemote } from "./FsTypes";
+import { isPointCloudPath } from "./pointcloud";
 import PathBookmarks from "./PathBookmarks";
 import CtxIcon from "./CtxIcon";
 import ConfirmDialog from "./ConfirmDialog";
@@ -79,6 +80,7 @@ interface Props {
   onBlankContextMenu?: (e: React.MouseEvent) => void;
   onEntryDragStart?: (e: React.DragEvent, entry: FsEntry) => void;
   onEditFile?: (mode: "local" | "remote", entry: FsEntry) => void;
+  onPreviewCloud?: (mode: "local" | "remote", entry: FsEntry) => void;
 }
 
 export default function FilePane({
@@ -95,6 +97,7 @@ export default function FilePane({
   onBlankContextMenu,
   onEntryDragStart,
   onEditFile,
+  onPreviewCloud,
 }: Props) {
   const [entries, setEntries] = useState<FsEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -218,6 +221,13 @@ export default function FilePane({
   const openEntry = async (entry: FsEntry) => {
     if (entry.isDir) {
       goto(entry.path);
+      return;
+    }
+    // 点云文件双击直接进入 3D 预览；其他文件保持“同名单选中”
+    if (onPreviewCloud && isPointCloudPath(entry.path)) {
+      setSelected(new Set([entry.path]));
+      onSelection([entry]);
+      onPreviewCloud(mode, entry);
       return;
     }
     // 文件：双击 = 同名单选中，方便直接点上传/下载
@@ -386,7 +396,20 @@ export default function FilePane({
                   {e.isSymlink ? <IcLink /> : e.isDir ? <IcFolder open /> : <IcFile />}
                 </span>
                 <span className="fp-name">{e.name}</span>
-                {!e.isDir && onEditFile && !isLogLike(e.path) && (
+                {!e.isDir && onPreviewCloud && isPointCloudPath(e.path) && (
+                  <button
+                    className="fp-row-edit fp-row-cloud"
+                    title="3D 点云预览"
+                    onClick={(ev) => {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      onPreviewCloud(mode, e);
+                    }}
+                  >
+                    3D
+                  </button>
+                )}
+                {!e.isDir && onEditFile && !isLogLike(e.path) && !isPointCloudPath(e.path) && (
                   <button
                     className="fp-row-edit"
                     title="在编辑器中编辑"

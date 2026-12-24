@@ -13,6 +13,7 @@ pub struct HostRow {
     pub group_id: Option<i64>,
     pub jump_chain: String,
     pub notes: String,
+    pub startup_commands: String,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +29,7 @@ pub struct HostConn {
     pub private_key: String,
     pub passphrase: String,
     pub jump_chain: String,
+    pub startup_commands: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -45,6 +47,8 @@ pub struct HostInput {
     pub jump_chain: String,
     pub group_id: Option<i64>,
     pub notes: String,
+    #[serde(default)]
+    pub startup_commands: String,
 }
 
 pub fn db_path() -> std::path::PathBuf {
@@ -109,6 +113,35 @@ fn migrate_audit_logs(conn: &mut Connection) -> Result<()> {
     tx.commit()
 }
 
+fn migrate_hosts(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let old_columns = {
+        let mut stmt = tx.prepare("PRAGMA table_info(hosts)")?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>>>()?;
+        columns
+    };
+    let has = |name: &str| old_columns.iter().any(|c| c.eq_ignore_ascii_case(name));
+
+    for (name, definition) in [
+        ("private_key", "TEXT DEFAULT ''"),
+        ("passphrase", "TEXT DEFAULT ''"),
+        ("jump_chain", "TEXT DEFAULT '[]'"),
+        ("notes", "TEXT DEFAULT ''"),
+        ("group_id", "INTEGER"),
+        ("startup_commands", "TEXT DEFAULT ''"),
+    ] {
+        if !has(name) {
+            tx.execute(
+                &format!("ALTER TABLE hosts ADD COLUMN {name} {definition}"),
+                [],
+            )?;
+        }
+    }
+    tx.commit()
+}
+
 fn open() -> Result<Connection> {
     let path = db_path();
     if let Some(parent) = path.parent() {
@@ -138,7 +171,8 @@ fn open() -> Result<Connection> {
             jump_chain    TEXT DEFAULT '[]',
             tunnels       TEXT DEFAULT '[]',
             notes         TEXT DEFAULT '',
-            group_id      INTEGER
+            group_id      INTEGER,
+            startup_commands TEXT DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS mqtt_brokers (
             id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -167,6 +201,7 @@ fn open() -> Result<Connection> {
             message    TEXT NOT NULL
         );",
     )?;
+    migrate_hosts(&mut conn)?;
     migrate_audit_logs(&mut conn)?;
     Ok(conn)
 }
@@ -177,7 +212,8 @@ pub fn list_hosts() -> Result<Vec<HostRow>> {
     let conn = open()?;
     let mut stmt = conn.prepare(
         "SELECT id, name, host, port, username, auth_type, group_id,
-                COALESCE(jump_chain, '[]'), COALESCE(notes, '')
+                COALESCE(jump_chain, '[]'), COALESCE(notes, ''),
+                COALESCE(startup_commands, '')
            FROM hosts ORDER BY name COLLATE NOCASE",
     )?;
     let rows = stmt
@@ -192,6 +228,7 @@ pub fn list_hosts() -> Result<Vec<HostRow>> {
                 group_id: r.get(6)?,
                 jump_chain: r.get(7)?,
                 notes: r.get(8)?,
+                startup_commands: r.get(9)?,
             })
         })?
         .collect::<Result<Vec<_>>>()?;
@@ -244,7 +281,7 @@ pub fn get_host(id: i64) -> Result<Option<HostConn>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, host, port, username, auth_type,
                 COALESCE(password, ''), COALESCE(private_key, ''), COALESCE(passphrase, ''),
-                COALESCE(jump_chain, '[]')
+                COALESCE(jump_chain, '[]'), COALESCE(startup_commands, '')
            FROM hosts WHERE id = ?1",
     )?;
     let mut rows = stmt.query_map([id], |r| {
@@ -259,6 +296,7 @@ pub fn get_host(id: i64) -> Result<Option<HostConn>> {
             private_key: r.get(7)?,
             passphrase: r.get(8)?,
             jump_chain: r.get(9)?,
+            startup_commands: r.get(10)?,
         })
     })?;
     match rows.next() {
@@ -272,26 +310,37 @@ pub fn get_host(id: i64) -> Result<Option<HostConn>> {
 pub fn save_host(input: HostInput) -> Result<i64> {
     let conn = open()?;
     if let Some(id) = input.id {
+        // 留空表示沿用已保存的凭据（与编辑弹窗占位提示一致）
+        let (old_pw, old_key, old_pp): (String, String, String) = conn
+            .query_row(
+                "SELECT COALESCE(password,''), COALESCE(private_key,''), COALESCE(passphrase,'') FROM hosts WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap_or_default();
+        let password = if input.password.is_empty() { old_pw } else { input.password };
+        let private_key = if input.private_key.is_empty() { old_key } else { input.private_key };
+        let passphrase = if input.passphrase.is_empty() { old_pp } else { input.passphrase };
         conn.execute(
             "UPDATE hosts SET name=?1, host=?2, port=?3, username=?4, auth_type=?5,
                   password=?6, private_key=?7, passphrase=?8, jump_chain=?9,
-                  notes=?10, group_id=?11 WHERE id=?12",
+                  notes=?10, group_id=?11, startup_commands=?12 WHERE id=?13",
             rusqlite::params![
                 input.name, input.host, input.port, input.username, input.auth_type,
-                input.password, input.private_key, input.passphrase, input.jump_chain,
-                input.notes, input.group_id, id
+                password, private_key, passphrase, input.jump_chain,
+                input.notes, input.group_id, input.startup_commands, id
             ],
         )?;
         Ok(id)
     } else {
         conn.execute(
             "INSERT INTO hosts (name, host, port, username, auth_type, password,
-                 private_key, passphrase, jump_chain, notes, group_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                 private_key, passphrase, jump_chain, notes, group_id, startup_commands)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             rusqlite::params![
                 input.name, input.host, input.port, input.username, input.auth_type,
                 input.password, input.private_key, input.passphrase, input.jump_chain,
-                input.notes, input.group_id
+                input.notes, input.group_id, input.startup_commands
             ],
         )?;
         Ok(conn.last_insert_rowid())

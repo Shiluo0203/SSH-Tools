@@ -4,6 +4,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import FilePane from "./FilePane";
 import EditorPanel, { type EditorTarget } from "./EditorPanel";
+import PointCloudViewer, { type CloudTarget } from "./PointCloudViewer";
+import { isPointCloudPath } from "./pointcloud";
 import {
   FsEntry,
   downloadBaseDir,
@@ -45,6 +47,7 @@ export default function SftpView({
   const [defaultDir, setDefaultDir] = useState("");
   const [menu, setMenu] = useState<{ x: number; y: number; entry?: FsEntry } | null>(null);
   const [editing, setEditing] = useState<EditorTarget | null>(null);
+  const [cloudTarget, setCloudTarget] = useState<CloudTarget | null>(null);
   const [editorDirty, setEditorDirty] = useState(false);
   const [osDrag, setOsDrag] = useState(false);
   const [, setBusy] = useState(false);
@@ -387,7 +390,23 @@ export default function SftpView({
       onToast("请先保存或关闭当前编辑器", false);
       return;
     }
+    setCloudTarget(null);
     setEditing({
+      mode,
+      hostId: mode === "remote" ? hostId : undefined,
+      path: entry.path,
+      name: entry.name,
+    });
+  }
+
+  function openPointCloud(mode: "local" | "remote", entry: FsEntry) {
+    if (editing && editorDirty) {
+      onToast("请先保存或关闭当前编辑器", false);
+      return;
+    }
+    setEditing(null);
+    setEditorDirty(false);
+    setCloudTarget({
       mode,
       hostId: mode === "remote" ? hostId : undefined,
       path: entry.path,
@@ -409,6 +428,7 @@ export default function SftpView({
             onToast={onToast}
             title="远程文件"
             onEditFile={openEditor}
+            onPreviewCloud={openPointCloud}
             onEntryContextMenu={(e, entry) => {
               e.preventDefault();
               e.stopPropagation();
@@ -465,6 +485,13 @@ export default function SftpView({
             onSaved={() => setReload((v) => v + 1)}
             onToast={onToast}
             onDirtyChange={setEditorDirty}
+          />
+        )}
+        {cloudTarget && (
+          <PointCloudViewer
+            target={cloudTarget}
+            onClose={() => setCloudTarget(null)}
+            onToast={onToast}
           />
         )}
       </div>
@@ -532,7 +559,19 @@ export default function SftpView({
             </>
           ) : (
             <>
-              {!isLogLikePath(menu.entry.path) && (
+              {isPointCloudPath(menu.entry.path) && (
+                <div
+                  className="ctx-item"
+                  onClick={() => {
+                    const entry = menu.entry!;
+                    setMenu(null);
+                    openPointCloud("remote", entry);
+                  }}
+                >
+                  <span className="ctx-icon"><CtxIcon name="eye" /></span>3D 点云预览
+                </div>
+              )}
+              {!isLogLikePath(menu.entry.path) && !isPointCloudPath(menu.entry.path) && (
                 <div
                   className="ctx-item"
                   onClick={() => {

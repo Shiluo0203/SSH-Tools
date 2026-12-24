@@ -8,6 +8,7 @@ export interface Host {
   groupId: number | null;
   jumpChain: string;
   notes: string;
+  startupCommands?: string;
 }
 
 export interface Group {

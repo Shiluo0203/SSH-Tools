@@ -13,6 +13,7 @@ import TunnelDialog from "./TunnelDialog";
 import TooltipLayer from "./TooltipLayer";
 import ConfirmDialog from "./ConfirmDialog";
 import InputDialog from "./InputDialog";
+import BoardTemplateDialog from "./BoardTemplateDialog";
 import { cleanConnectError } from "./connectError";
 import type { AuditRow, Host, Group, MqttBroker, Session } from "./types";
 
@@ -36,9 +37,9 @@ const IS_DEV_BROWSER =
   !("__TAURI_INTERNALS__" in window) && !("__TAURI__" in window);
 
 const DEV_MOCK_HOSTS: Host[] = [
-  { id: 1, name: "bdca-dev", host: "192.168.1.100", port: 22, username: "bdca", authType: "password", groupId: 1, jumpChain: "[]", notes: "" },
-  { id: 2, name: "prod-web01", host: "10.0.0.12", port: 22, username: "admin", authType: "private_key", groupId: 2, jumpChain: "[99]", notes: "线上 web 节点" },
-  { id: 3, name: "测试机-win", host: "172.16.0.5", port: 22, username: "dev", authType: "password", groupId: null, jumpChain: "[]", notes: "" },
+  { id: 1, name: "bdca-dev", host: "192.168.1.100", port: 22, username: "bdca", authType: "password", groupId: 1, jumpChain: "[]", notes: "", startupCommands: "" },
+  { id: 2, name: "prod-web01", host: "10.0.0.12", port: 22, username: "admin", authType: "private_key", groupId: 2, jumpChain: "[99]", notes: "线上 web 节点", startupCommands: "" },
+  { id: 3, name: "测试机-win", host: "172.16.0.5", port: 22, username: "dev", authType: "password", groupId: null, jumpChain: "[]", notes: "", startupCommands: "" },
 ];
 const DEV_MOCK_GROUPS: Group[] = [
   { id: 1, name: "开发环境" },
@@ -194,6 +195,8 @@ export default function App() {
   // --- 会话 ---
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeSession, setActiveSession] = useState<string | null>(null);
+  /** 左右分屏时固定在右侧的会话 id（null 表示单栏） */
+  const [splitSessionId, setSplitSessionId] = useState<string | null>(null);
   // 每个会话的重连信号：自增后 TerminalView 会清屏并在同一 sessionId 上重新握手
   const [reconnects, setReconnects] = useState<Record<string, number>>({});
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -280,6 +283,8 @@ export default function App() {
   const [auditOpen, setAuditOpen] = useState(false);
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
+  const [boardTplOpen, setBoardTplOpen] = useState(false);
+  const [boardTplHostId, setBoardTplHostId] = useState<number | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number; y: number;
     kind: "host" | "group" | "broker" | "tree" | "tab" | "tool" | "terminal" | "blank" | "input";
@@ -376,6 +381,7 @@ export default function App() {
       username: h.username, authType: h.authType as any,
       password: "", privateKey: "", passphrase: "",
       jumpChain: h.jumpChain, groupId: h.groupId, notes: h.notes,
+      startupCommands: h.startupCommands ?? "",
     });
     setHostDialogOpen(true);
   }
@@ -475,6 +481,21 @@ export default function App() {
       if (mod && e.shiftKey && key === "d") {
         e.preventDefault();
         setDeviceOpen((v) => !v);
+        return;
+      }
+      if (mod && e.shiftKey && key === "p") {
+        const sess = sessions.find((s) => s.id === activeSession);
+        if (sess && sess.kind === "ssh") {
+          e.preventDefault();
+          if (sess.activeTab !== "终端") {
+            switchSessionTab(sess.id, "终端");
+            window.setTimeout(() => {
+              window.dispatchEvent(new Event("sshtools:quick-toggle"));
+            }, 90);
+          } else {
+            window.dispatchEvent(new Event("sshtools:quick-toggle"));
+          }
+        }
         return;
       }
       if (paletteOpen || shortcutsOpen || aboutOpen) return;
@@ -630,6 +651,7 @@ export default function App() {
       invoke("ssh_close", { sessionId: sid }).catch(() => {});
     }
     setSessions(remaining);
+    if (splitSessionId === sid || remaining.length < 2) setSplitSessionId(null);
     if (target?.kind === "ssh" && target.hostId != null && !remaining.some((s) => s.kind === "ssh" && s.hostId === target.hostId)) {
       setHealth((prev) => ({ ...prev, [target.hostId!]: "unknown" }));
       setLatencies((prev) => {
@@ -695,6 +717,7 @@ export default function App() {
       });
     }
     setSessions([keep]);
+    setSplitSessionId(null);
     setActiveSession(keepId);
   }
 
@@ -729,6 +752,7 @@ export default function App() {
       });
     }
     setSessions(sessions.filter((s) => !drop.has(s.id)));
+    if (splitSessionId && drop.has(splitSessionId)) setSplitSessionId(null);
     setActiveSession(sid);
     showToast(`已关闭${side === "left" ? "左" : "右"}侧 ${sideSessions.length} 个标签`);
   }
@@ -757,6 +781,56 @@ export default function App() {
     const next = (i + dir + sessions.length) % sessions.length;
     setActiveSession(sessions[next].id);
   }
+
+  function splitWithSession(sid: string) {
+    const target = sessions.find((s) => s.id === sid);
+    if (!target) return;
+    if (sessions.length < 2) {
+      showToast("至少打开两个会话才能左右分屏", false);
+      return;
+    }
+    if (target.id === activeSession) {
+      const other = sessions.find((s) => s.id !== activeSession);
+      if (!other) return;
+      setSplitSessionId(other.id);
+      showToast(`已左右分屏：左侧 ${target.title} · 右侧 ${other.title}`);
+      return;
+    }
+    const left = sessions.find((s) => s.id === activeSession);
+    setSplitSessionId(target.id);
+    showToast(`已左右分屏：左侧 ${left?.title ?? ""} · 右侧 ${target.title}`);
+  }
+
+  function toggleSplit() {
+    if (splitSessionId && sessions.some((s) => s.id === splitSessionId)) {
+      setSplitSessionId(null);
+      showToast("已退出分屏");
+      return;
+    }
+    const other = sessions.find((s) => s.id !== activeSession);
+    if (!activeSession || !other) {
+      showToast("至少打开两个会话才能左右分屏", false);
+      return;
+    }
+    const left = sessions.find((s) => s.id === activeSession);
+    setSplitSessionId(other.id);
+    showToast(`已左右分屏：左侧 ${left?.title ?? ""} · 右侧 ${other.title}`);
+  }
+
+  /** 分屏时点击右侧标签会与左侧互换位置，保持双栏不意外收起 */
+  function selectSession(sid: string) {
+    if (splitSessionId && splitSessionId === sid && activeSession && activeSession !== sid) {
+      setSplitSessionId(activeSession);
+      setActiveSession(sid);
+      return;
+    }
+    setActiveSession(sid);
+  }
+
+  useEffect(() => {
+    if (!splitSessionId) return;
+    if (!sessions.some((s) => s.id === splitSessionId)) setSplitSessionId(null);
+  }, [sessions, splitSessionId]);
 
   function switchSessionTab(sid: string, tab: string) {
     setSessions((prev) =>
@@ -1012,6 +1086,35 @@ export default function App() {
       run: () => createGroupPrompt(),
     });
     items.push({
+      label: "机内板卡模板",
+      category: "工具",
+      hint: "配置 / 套用子板卡预置模板",
+      icon: "server",
+      run: () => {
+        setBoardTplHostId(null);
+        setBoardTplOpen(true);
+      },
+    });
+    items.push({
+      label: "快捷指令面板",
+      category: "终端",
+      hint: "Ctrl+Shift+P（当前 SSH 终端）",
+      icon: "keyboard",
+      run: () => {
+        const sess = sessions.find((s) => s.id === activeSession);
+        if (!sess || sess.kind !== "ssh") {
+          showToast("先打开一个 SSH 终端再使用快捷指令", false);
+          return;
+        }
+        if (sess.activeTab !== "终端") {
+          switchSessionTab(sess.id, "终端");
+          window.setTimeout(() => window.dispatchEvent(new Event("sshtools:quick-toggle")), 90);
+        } else {
+          window.dispatchEvent(new Event("sshtools:quick-toggle"));
+        }
+      },
+    });
+    items.push({
       label: "审计日志",
       category: "工具",
       hint: "查看操作审计",
@@ -1034,7 +1137,7 @@ export default function App() {
     });
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hosts]);
+  }, [hosts, sessions, activeSession]);
 
   const paletteFiltered = useMemo(() => {
     const q = paletteQuery.trim();
@@ -1157,6 +1260,14 @@ export default function App() {
     "minmax(0, 1fr)",
   ].join(" ");
 
+
+  const splitActive = !!(
+    splitSessionId &&
+    activeSession &&
+    splitSessionId !== activeSession &&
+    sessions.some((s) => s.id === splitSessionId)
+  );
+  const splitSession = splitActive ? sessions.find((s) => s.id === splitSessionId) ?? null : null;
 
   return (
     <div className="app" style={{ gridTemplateColumns: layoutColumns }} onContextMenu={openAppContextMenu}>
@@ -1298,6 +1409,21 @@ export default function App() {
             <div className="tree-foot">
               <button className="mini-btn" onClick={() => openNewHostDialog()}>+ 主机</button>
               <button className="mini-btn" onClick={createGroupPrompt}>+ 分组</button>
+              <button
+                className="icon-btn"
+                title="机内板卡模板"
+                onClick={() => {
+                  setBoardTplHostId(null);
+                  setBoardTplOpen(true);
+                }}
+              >
+                <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="2.5" y="4" width="13" height="10" rx="1.8" />
+                  <rect x="5.4" y="6.8" width="3.4" height="4.4" rx="0.8" />
+                  <rect x="10.2" y="6.8" width="2.4" height="1.8" rx="0.5" />
+                  <rect x="10.2" y="9.8" width="2.4" height="1.8" rx="0.5" />
+                </svg>
+              </button>
               <button className="icon-btn" title="操作审计" onClick={openAudit}>
                 <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
                   <rect x="3" y="2.6" width="12" height="12.8" rx="2" />
@@ -1316,6 +1442,20 @@ export default function App() {
               <IcSearch />
             </button>
             <button className="icon-btn" title="新建主机" onClick={() => openNewHostDialog()}>+</button>
+            <button
+              className="icon-btn"
+              title="机内板卡模板"
+              onClick={() => {
+                setBoardTplHostId(null);
+                setBoardTplOpen(true);
+              }}
+            >
+              <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2.5" y="4" width="13" height="10" rx="1.8" />
+                <rect x="5.4" y="6.8" width="3.4" height="4.4" rx="0.8" />
+                <rect x="10.2" y="6.8" width="2.4" height="1.8" rx="0.5" />
+              </svg>
+            </button>
             <button className="icon-btn" title="操作审计" onClick={openAudit}>
               <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
                 <rect x="3" y="2.6" width="12" height="12.8" rx="2" />
@@ -1358,8 +1498,8 @@ export default function App() {
                 <div
                   key={s.id}
                   data-sid={s.id}
-                  className={"tab" + (s.id === activeSession ? " active" : "")}
-                  onClick={() => setActiveSession(s.id)}
+                  className={"tab" + (s.id === activeSession ? " active" : "") + (splitSessionId === s.id ? " split-tab" : "")}
+                  onClick={() => selectSession(s.id)}
                   onAuxClick={(e) => {
                     // 中键点标签直接关闭，和 HexHub 的 tabMiddleMouseKeyClose 一致
                     if (e.button === 1) {
@@ -1369,7 +1509,7 @@ export default function App() {
                     }
                   }}
                   onDoubleClick={(e) => { e.stopPropagation(); reconnectSession(s.id); }}
-                  title={tabLabel + "（双击重连，中键关闭）"}
+                  title={tabLabel + "（双击重连，中键关闭，右键分屏）"}
                 >
                   <span className={"tab-dot " + dotCls} />
                   <span className="tab-title">{tabLabel}</span>
@@ -1384,12 +1524,22 @@ export default function App() {
             })}
             <button
               className="tab-add"
-              title="新建 / 切换会话（Ctrl+K）"
+              title="新建 / 切换会话（Ctrl+K，或 Alt+N）"
               onClick={() => { setPickerOpen((v) => !v); setKeyword(""); }}
             >
               <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
                 <line x1="9" y1="3.5" x2="9" y2="14.5" />
                 <line x1="3.5" y1="9" x2="14.5" y2="9" />
+              </svg>
+            </button>
+            <button
+              className={"tab-add tab-split" + (splitSessionId ? " active" : "")}
+              title={splitSessionId ? "退出左右分屏" : "左右分屏（当前标签 + 另一个已打开会话）"}
+              onClick={toggleSplit}
+            >
+              <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2.6" y="3.4" width="12.8" height="11.2" rx="1.8" />
+                <line x1="9" y1="3.4" x2="9" y2="14.6" />
               </svg>
             </button>
           </div>
@@ -1482,9 +1632,21 @@ export default function App() {
         )}
 
         {active ? (
-          <div className="viewer">
-            {sessions.map((s) => (
-              <div key={s.id} className={"view-layer" + (s.id === activeSession ? " visible" : "")}>
+          <div className={"viewer" + (splitActive ? " split" : "")}>
+            {sessions.map((s) => {
+              const isMainPane = s.id === activeSession;
+              const isSplitPane = splitActive && s.id === splitSessionId;
+              const paneVisible = isMainPane || isSplitPane;
+              return (
+              <div
+                key={s.id}
+                className={
+                  "view-layer" +
+                  (paneVisible ? " visible" : "") +
+                  (splitActive && isMainPane ? " split-left" : "") +
+                  (isSplitPane ? " split-right" : "")
+                }
+              >
                 {s.kind === "mqtt" ? (
                   <MqttView
                     session={s}
@@ -1500,7 +1662,7 @@ export default function App() {
                 ) : (
                   <SessionView
                     session={s}
-                    visible={s.id === activeSession}
+                    visible={paneVisible}
                     hosts={hosts}
                     onSwitchTab={(tab) => switchSessionTab(s.id, tab)}
                     onToast={showToast}
@@ -1514,7 +1676,8 @@ export default function App() {
                   />
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <div className="viewer empty">
@@ -1533,10 +1696,11 @@ export default function App() {
           <span className="sb-sep" />
           <span className="sb-item sb-muted">
             {active ? active.title + " · " + active.activeTab : "未打开会话"}
+            {splitSession ? `  |  分屏：${splitSession.title}` : ""}
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.44</span>
+          <span className="sb-item sb-muted">v0.3.45</span>
         </footer>
       </section>
 
@@ -1664,6 +1828,17 @@ export default function App() {
         groups={groups as GroupLite[]}
       />
 
+      {/* ===== 机内板卡模板 ===== */}
+      <BoardTemplateDialog
+        open={boardTplOpen}
+        initialHostId={boardTplHostId}
+        hosts={hosts}
+        groups={groups}
+        onToast={showToast}
+        onReload={reload}
+        onClose={() => setBoardTplOpen(false)}
+      />
+
       {/* ===== 右键菜单 ===== */}
       {contextMenu && (
         <div
@@ -1704,6 +1879,18 @@ export default function App() {
                 }}
               >
                 <span className="ctx-icon"><CtxIcon name="refresh" /></span>重连<span className="ctx-key">双击</span>
+              </div>
+              <div
+                className="ctx-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  if (contextMenu.hostId != null) {
+                    setBoardTplHostId(contextMenu.hostId);
+                    setBoardTplOpen(true);
+                  }
+                }}
+              >
+                <span className="ctx-icon"><CtxIcon name="tab" /></span>套用板卡模板…
               </div>
               <div
                 className="ctx-item"
@@ -1926,6 +2113,22 @@ export default function App() {
                     }}
                   >
                     <span className="ctx-icon"><CtxIcon name="tab" /></span>复制标签
+                  </div>
+                  <div
+                    className="ctx-item"
+                    onClick={() => {
+                      const sid = contextMenu.sessionId || activeSession;
+                      setContextMenu(null);
+                      if (splitSessionId && splitSessionId === sid) {
+                        setSplitSessionId(null);
+                        showToast("已退出分屏");
+                      } else if (sid) {
+                        splitWithSession(sid);
+                      }
+                    }}
+                  >
+                    <span className="ctx-icon"><CtxIcon name="tab" /></span>
+                    {splitSessionId === (contextMenu.sessionId || activeSession) ? "取消分屏" : "在右侧分屏"}
                   </div>
                   <div className="ctx-sep" />
                 </>
@@ -2213,6 +2416,9 @@ export default function App() {
                 ["复制日志筛选结果", "Ctrl+Shift+C"],
                 ["粘贴到终端", "Ctrl+Shift+V"],
                 ["设备状态", "Ctrl+Shift+D"],
+                ["复制标签页", "标签右键菜单"],
+                ["左右分屏", "标签栏分屏按钮 / 标签右键"],
+                ["快捷指令面板", "Ctrl+Shift+P"],
                 ["端口转发", "标签右键菜单"],
                 ["显示快捷键", "Ctrl+/"],
               ].map(([label, key]) => (
@@ -2246,7 +2452,7 @@ export default function App() {
               </div>
               <div>
                 <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.44</div>
+                <div className="about-sub">Tauri 2 · 桌面版 v0.3.45</div>
               </div>
             </div>
             <div className="about-body">
@@ -2347,7 +2553,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.44</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v0.3.45</p>
             </div>
           </div>
           <div className="start-actions">
@@ -2359,7 +2565,7 @@ function StartPage({
         <div className="start-about">
           <div className="start-about-row">
             <span>能力</span>
-            <span>SSH 终端 · 语义高亮 · 多级跳板 · SFTP 文件 · 内置编辑器 · 压缩日志预览 · MQTT 调试</span>
+            <span>SSH 终端 · 语义高亮 · 多级跳板 · SFTP 文件 · 内置编辑器 · 压缩日志预览 · 3D 点云预览 · 机内板卡模板 · MQTT 调试</span>
           </div>
           <div className="start-about-row">
             <span>技术栈</span>
@@ -2677,6 +2883,7 @@ function SessionView({
             password={session.password ?? null}
             active={session.activeTab === "终端"}
             visible={visible}
+            startupCommands={host.startupCommands ?? ""}
             reconnectSignal={reconnectSignal}
             onClosed={() => onClosed?.(host.id)}
             onConnected={() => onConnectResult(host.id, true)}

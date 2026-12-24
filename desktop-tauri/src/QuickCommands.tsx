@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 export interface QuickCommand {
   id: string;
@@ -53,9 +53,20 @@ export default function QuickCommands({
   const [items, setItems] = useState<QuickCommand[]>(loadCommands);
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
+  const [query, setQuery] = useState("");
+  const [sel, setSel] = useState(0);
   const [pos, setPos] = useState({ left: 0, top: 0 });
   const btnRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (x) => x.name.toLowerCase().includes(q) || x.command.toLowerCase().includes(q)
+    );
+  }, [items, query]);
 
   useEffect(() => {
     try {
@@ -64,6 +75,36 @@ export default function QuickCommands({
       // localStorage 不可用时只在当前会话生效
     }
   }, [items]);
+
+  useEffect(() => {
+    setSel(0);
+  }, [query, open]);
+
+  const openPanel = () => {
+    const r = btnRef.current?.getBoundingClientRect();
+    const width = 388;
+    const left = r
+      ? Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8))
+      : Math.max(8, (window.innerWidth - width) / 2);
+    const top = r ? Math.min(r.bottom + 6, window.innerHeight - 380) : 90;
+    setPos({ left, top });
+    setQuery("");
+    setOpen(true);
+    window.setTimeout(() => searchRef.current?.focus(), 20);
+  };
+
+  const closePanel = () => setOpen(false);
+
+  // 快捷键 / 命令面板按需唤起快捷指令面板
+  useEffect(() => {
+    const onToggle = () => {
+      if (open) closePanel();
+      else openPanel();
+    };
+    window.addEventListener("sshtools:quick-toggle", onToggle);
+    return () => window.removeEventListener("sshtools:quick-toggle", onToggle);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -86,14 +127,7 @@ export default function QuickCommands({
       setOpen(false);
       return;
     }
-    const r = btnRef.current?.getBoundingClientRect();
-    if (!r) return;
-    const width = 344;
-    setPos({
-      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
-      top: r.bottom + 6,
-    });
-    setOpen(true);
+    openPanel();
   }
 
   function save(next: QuickCommand[]) {
@@ -108,7 +142,7 @@ export default function QuickCommands({
       return;
     }
     if (items.some((x) => x.name === n)) {
-      onToast("已有同名命令", false);
+      onToast("已有同名指令", false);
       return;
     }
     save([{ id: `qc-${Date.now().toString(36)}`, name: n, command: c }, ...items]);
@@ -116,16 +150,22 @@ export default function QuickCommands({
     setCommand("");
   }
 
+  function runItem(item: QuickCommand) {
+    setOpen(false);
+    onRun(item.command);
+  }
+
   return (
     <div className="qcmd-wrap">
       <button
         ref={btnRef}
         className="ctx-btn qcmd-trigger"
-        title="常用命令：点击填入终端，按 Enter 执行"
+        title="快捷指令（Ctrl+Shift+P）：点击填入终端，按 Enter 执行"
         onClick={toggle}
       >
         <IcBolt />
-        常用命令
+        快捷指令
+        <span className="qcmd-key">Ctrl+Shift+P</span>
       </button>
       {open && (
         <div
@@ -135,27 +175,53 @@ export default function QuickCommands({
           onMouseDown={(e) => e.stopPropagation()}
         >
           <div className="qcmd-head">
-            <span>常用命令</span>
-            <em>点击填入终端，按 Enter 执行</em>
+            <span>快捷指令</span>
+            <em>↑↓ 选择 · Enter 填入 · Esc 关闭</em>
+          </div>
+          <div className="qcmd-search">
+            <input
+              ref={searchRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setOpen(false);
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setSel((s) => Math.min(s + 1, Math.max(0, filtered.length - 1)));
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSel((s) => Math.max(0, s - 1));
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  const item = filtered[sel];
+                  if (item) runItem(item);
+                }
+              }}
+              placeholder="搜索指令名称或命令…"
+              spellCheck={false}
+            />
           </div>
           <div className="qcmd-list">
-            {items.length === 0 && <div className="qcmd-empty">还没有命令，下面添加一条</div>}
-            {items.map((item) => (
-              <div className="qcmd-row" key={item.id}>
+            {items.length === 0 && <div className="qcmd-empty">还没有指令，下面添加一条</div>}
+            {items.length > 0 && filtered.length === 0 && (
+              <div className="qcmd-empty">没有匹配的快捷指令</div>
+            )}
+            {filtered.map((item, idx) => (
+              <div className={"qcmd-row" + (idx === sel ? " sel" : "")} key={item.id}>
                 <button
                   className="qcmd-run"
                   title={`填入终端：${item.command}`}
-                  onClick={() => {
-                    setOpen(false);
-                    onRun(item.command);
-                  }}
+                  onMouseEnter={() => setSel(idx)}
+                  onClick={() => runItem(item)}
                 >
                   <span className="qcmd-name">{item.name}</span>
                   <span className="qcmd-code">{item.command}</span>
                 </button>
                 <button
                   className="qcmd-del"
-                  title="删除这条命令"
+                  title="删除这条指令"
                   onClick={() => save(items.filter((x) => x.id !== item.id))}
                 >
                   ×

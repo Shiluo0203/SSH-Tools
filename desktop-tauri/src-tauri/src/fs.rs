@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::io::SeekFrom;
 
+use base64::Engine as _;
 use russh_sftp::client::{Config as SftpConfig, SftpSession};
 use russh_sftp::protocol::FileType;
 use serde::Serialize;
@@ -33,6 +34,25 @@ pub struct FsEntry {
 }
 
 const MAX_EDIT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_CLOUD_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BinaryFile {
+    pub name: String,
+    pub data_b64: String,
+    pub size: u64,
+}
+
+fn binary_file_from_bytes(path: &str, bytes: Vec<u8>) -> Result<BinaryFile, String> {
+    let size = bytes.len() as u64;
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(BinaryFile {
+        name: base_name(path),
+        data_b64,
+        size,
+    })
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -678,6 +698,41 @@ pub async fn sftp_read_text(
 }
 
 #[tauri::command]
+pub async fn sftp_read_binary(
+    state: State<'_, SshState>,
+    host_id: i64,
+    path: String,
+) -> Result<BinaryFile, String> {
+    let sftp = sftp_for(&state, host_id).await?;
+    let meta = sftp
+        .metadata(path.as_str())
+        .await
+        .map_err(|e| format!("读取 {path} 失败：{e}"))?;
+    if meta.file_type().is_dir() {
+        let _ = sftp.close().await;
+        return Err("目录不能作为点云文件预览".to_string());
+    }
+    if meta.size.unwrap_or(0) > MAX_CLOUD_BYTES {
+        let _ = sftp.close().await;
+        return Err(format!(
+            "点云文件超过 {} MB，暂不支持预览",
+            MAX_CLOUD_BYTES / 1024 / 1024
+        ));
+    }
+    let mut remote = sftp
+        .open(path.as_str())
+        .await
+        .map_err(|e| format!("打开远程文件失败：{e}"))?;
+    let mut bytes = Vec::new();
+    remote
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| format!("读取远程文件失败：{e}"))?;
+    let _ = sftp.close().await;
+    binary_file_from_bytes(&path, bytes)
+}
+
+#[tauri::command]
 pub async fn sftp_write_text(
     state: State<'_, SshState>,
     host_id: i64,
@@ -1034,6 +1089,26 @@ pub async fn local_read_text(path: String) -> Result<TextFile, String> {
         .await
         .map_err(|e| format!("读取文件失败：{e}"))?;
     text_file_from_bytes(&path, bytes)
+}
+
+#[tauri::command]
+pub async fn local_read_binary(path: String) -> Result<BinaryFile, String> {
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| format!("读取 {path} 失败：{e}"))?;
+    if meta.is_dir() {
+        return Err("目录不能作为点云文件预览".to_string());
+    }
+    if meta.len() > MAX_CLOUD_BYTES {
+        return Err(format!(
+            "点云文件超过 {} MB，暂不支持预览",
+            MAX_CLOUD_BYTES / 1024 / 1024
+        ));
+    }
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| format!("读取文件失败：{e}"))?;
+    binary_file_from_bytes(&path, bytes)
 }
 
 #[tauri::command]

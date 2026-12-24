@@ -15,6 +15,7 @@ interface Props {
   password?: string | null;
   active: boolean;
   visible?: boolean;
+  startupCommands?: string;
   reconnectSignal?: number;
   onClosed: (sessionId: string) => void;
   onConnected?: () => void;
@@ -51,6 +52,7 @@ export default function TerminalView({
   password,
   active,
   visible = true,
+  startupCommands,
   reconnectSignal,
   onClosed,
   onConnected,
@@ -69,6 +71,8 @@ export default function TerminalView({
   visibleRef.current = visible;
   const termActiveRef = useRef(active);
   termActiveRef.current = active;
+  const startupCommandsRef = useRef(startupCommands ?? "");
+  startupCommandsRef.current = startupCommands ?? "";
   const [reconnecting, setReconnecting] = useState(false);
   const [zoomHint, setZoomHint] = useState<string | null>(null);
   const initialFontSize = useRef(loadFontSize()).current;
@@ -239,9 +243,22 @@ export default function TerminalView({
     });
 
     let connecting = false;
+    let startupGen = 0;
+    const runStartupCommands = async (gen: number, lines: string[]) => {
+      for (const line of lines) {
+        if (!connected || disposed || gen !== startupGen) return;
+        try {
+          await invoke("ssh_write", { sessionId, data: line + "\r" });
+        } catch {
+          return;
+        }
+        await new Promise((r) => window.setTimeout(r, 180));
+      }
+    };
     const runConnect = async () => {
       if (connecting || disposed) return;
       connecting = true;
+      const gen = ++startupGen;
       try {
         const sid = await invoke<string>("ssh_connect", {
           hostId,
@@ -264,6 +281,16 @@ export default function TerminalView({
         term.scrollToBottom();
         setClosedInfo(null);
         onConnected?.();
+        // 终端启动后自动执行主机配置的启动命令（每行一条）
+        const startupLines = startupCommandsRef.current
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (startupLines.length) {
+          window.setTimeout(() => {
+            void runStartupCommands(gen, startupLines);
+          }, 420);
+        }
       } catch (e) {
         connected = false;
         setClosedInfo({ reason: cleanConnectError(String(e)), at: new Date() });

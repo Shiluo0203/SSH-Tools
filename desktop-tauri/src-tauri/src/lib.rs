@@ -20,6 +20,7 @@ pub struct HostView {
     pub group_id: Option<i64>,
     pub jump_chain: String,
     pub notes: String,
+    pub startup_commands: String,
 }
 
 #[derive(Serialize)]
@@ -57,6 +58,7 @@ fn list_hosts() -> Result<Vec<HostView>, String> {
             group_id: h.group_id,
             jump_chain: h.jump_chain,
             notes: h.notes,
+            startup_commands: h.startup_commands,
         })
         .collect())
 }
@@ -351,8 +353,10 @@ pub fn run() {
             fs::sftp_upload,
             fs::sftp_read_text,
             fs::sftp_write_text,
+            fs::sftp_read_binary,
             fs::local_read_text,
             fs::local_write_text,
+            fs::local_read_binary,
             fs::transfer_cancel,
             fs::log_tail,
             fs::log_open_hint,

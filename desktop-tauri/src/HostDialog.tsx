@@ -16,6 +16,7 @@ export interface HostInput {
   jumpChain: string; // JSON 数组
   groupId: number | null;
   notes: string;
+  startupCommands: string;
 }
 
 export interface GroupLite {
@@ -46,6 +47,7 @@ const EMPTY: HostInput = {
   jumpChain: "[]",
   groupId: null,
   notes: "",
+  startupCommands: "",
 };
 
 export default function HostDialog({
@@ -73,6 +75,7 @@ export default function HostDialog({
       groupId: base.groupId ?? defaultGroupId ?? null,
       privateKey: (base as any).privateKey ?? "",
       passphrase: (base as any).passphrase ?? "",
+      startupCommands: (base as any).startupCommands ?? "",
     });
     try {
       setJumpIds(JSON.parse(base.jumpChain || "[]"));
@@ -88,6 +91,18 @@ export default function HostDialog({
   const isEdit = form.id != null;
   const selfId = form.id;
   const jumpCandidates = allHosts.filter((h) => h.id !== selfId);
+  const availableJumps = jumpCandidates.filter((h) => h.id != null && !jumpIds.includes(h.id));
+  const usedAsJumpBy = isEdit
+    ? allHosts.filter((h) => {
+        if (h.id == null || h.id === selfId) return false;
+        try {
+          const arr = JSON.parse(h.jumpChain || "[]");
+          return Array.isArray(arr) && arr.map(Number).includes(selfId as number);
+        } catch {
+          return false;
+        }
+      })
+    : [];
 
   const patch = <K extends keyof HostInput>(k: K, v: HostInput[K]) =>
     setForm((f) => ({ ...f, [k]: v }));
@@ -141,7 +156,7 @@ export default function HostDialog({
 
   return (
     <div className="dlg-mask" onClick={onClose}>
-      <div className="dlg" onClick={(e) => e.stopPropagation()}>
+      <div className="dlg host-dlg" onClick={(e) => e.stopPropagation()}>
         <div className="dlg-title">{isEdit ? "编辑主机" : "新建主机"}</div>
 
         <div className="dlg-body">
@@ -265,51 +280,73 @@ export default function HostDialog({
             </>
           )}
 
-          {/* 跳板机链 */}
-          <div className="dlg-section">跳板机链（按顺序逐级跳转）</div>
-          <div className="dlg-jump-list">
-            {jumpIds.length === 0 && (
-              <div className="dlg-empty">暂无跳板机</div>
-            )}
-            {jumpIds.map((jid, i) => {
-              const h = allHosts.find((x) => x.id === jid);
-              return (
-                <div key={jid} className="dlg-jump-item">
-                  <span className="dlg-jump-idx">{i + 1}</span>
-                  <span className="dlg-jump-name">
-                    {h ? `${h.name} (${h.host})` : `#${jid}（不存在）`}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn-mini"
-                    onClick={() =>
-                      setJumpIds((js) => js.filter((x) => x !== jid))
-                    }
-                  >
-                    移除
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-          <div className="dlg-row">
-            <select
-              value=""
-              onChange={(e) => {
-                const id = Number(e.target.value);
-                if (id && !jumpIds.includes(id)) {
-                  setJumpIds((js) => [...js, id]);
-                }
-                e.target.value = "";
-              }}
-            >
-              <option value="">+ 添加跳板机…</option>
-              {jumpCandidates.map((h) => (
-                <option key={String(h.id)} value={String(h.id)}>
-                  {h.name} ({h.host})
+          {/* 跳板机链：紧凑行内布局，避免空态撑出大块空白 */}
+          <div className="dlg-row dlg-jump-row">
+            <span>跳板机链</span>
+            <div className="jump-box">
+              <div className="jump-flow">
+                {jumpIds.length === 0 ? (
+                  <span className="jump-empty">直连目标主机</span>
+                ) : (
+                  jumpIds.map((jid, i) => {
+                    const h = allHosts.find((x) => x.id === jid);
+                    return (
+                      <span className="jump-step" key={jid}>
+                        {i > 0 && <span className="jump-arrow" aria-hidden="true">→</span>}
+                        <span className="jump-chip" title={h ? `${h.name} (${h.username}@${h.host}:${h.port})` : `#${jid}`}>
+                          <span className="dlg-jump-idx">{i + 1}</span>
+                          <span className="dlg-jump-name">
+                            {h ? h.name : `#${jid}（不存在）`}
+                          </span>
+                          <button
+                            type="button"
+                            className="jump-x"
+                            title="移除该跳板机"
+                            onClick={() =>
+                              setJumpIds((js) => js.filter((x) => x !== jid))
+                            }
+                          >
+                            ×
+                          </button>
+                        </span>
+                      </span>
+                    );
+                  })
+                )}
+              </div>
+              <select
+                className="jump-add"
+                value=""
+                disabled={availableJumps.length === 0}
+                title={availableJumps.length === 0 ? "没有可添加的跳板机" : "添加跳板机"}
+                onChange={(e) => {
+                  const id = Number(e.target.value);
+                  if (id && !jumpIds.includes(id)) {
+                    setJumpIds((js) => [...js, id]);
+                  }
+                  e.target.value = "";
+                }}
+              >
+                <option value="">
+                  {availableJumps.length === 0 ? "已全部添加" : "+ 添加跳板机…"}
                 </option>
-              ))}
-            </select>
+                {availableJumps.map((h) => (
+                  <option key={String(h.id)} value={String(h.id)}>
+                    {h.name} ({h.host})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="jump-hint">
+            按添加顺序逐级跳转；不选则直连目标主机。子板卡或内网设备建议把所在主机设为跳板机。
+            {usedAsJumpBy.length > 0 && (
+              <span className="jump-used">
+                当前已作为 {usedAsJumpBy.length} 台主机的跳板机：
+                {usedAsJumpBy.slice(0, 3).map((h) => h.name).join("、")}
+                {usedAsJumpBy.length > 3 ? " 等" : ""}
+              </span>
+            )}
           </div>
 
           <label className="dlg-row">
@@ -319,6 +356,21 @@ export default function HostDialog({
               onChange={(e) => patch("notes", e.target.value)}
             />
           </label>
+
+          <label className="dlg-row dlg-row-top">
+            <span>启动命令</span>
+            <textarea
+              className="dlg-textarea"
+              rows={2}
+              value={form.startupCommands}
+              onChange={(e) => patch("startupCommands", e.target.value)}
+              placeholder="每行一条，终端连接成功后自动执行（可选）"
+              spellCheck={false}
+            />
+          </label>
+          <div className="dlg-hint">
+            终端每次连接成功后按顺序发送启动命令；空行会被忽略，例如 <code>cd /opt/app</code>。
+          </div>
 
           {/* 测试 + 保存 */}
           <div className="dlg-test-row">

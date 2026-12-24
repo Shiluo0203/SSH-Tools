@@ -473,6 +473,7 @@ pub async fn test_connection(
         private_key,
         passphrase,
         jump_chain,
+        startup_commands: String::new(),
     };
     // 编辑已保存主机时密码框留空，测试连接要沿用库里已保存的凭据
     if let Some(id) = host_id {
