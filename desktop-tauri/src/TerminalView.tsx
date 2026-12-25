@@ -264,13 +264,14 @@ export default function TerminalView({
       });
     });
     const closedP = listen<{ sessionId: string; reason: string }>("ssh:closed", (e) => {
-      if (e.payload.sessionId !== sessionId) return;
+      if (disposed || e.payload.sessionId !== sessionId) return;
       connected = false;
       setClosedInfo({ reason: cleanConnectError(e.payload.reason) || "连接已断开", at: new Date() });
       onClosed(sessionId);
     });
 
     let connecting = false;
+    let pendingReconnect = false;
     let startupGen = 0;
     const runStartupCommands = async (gen: number, lines: string[]) => {
       for (const line of lines) {
@@ -284,7 +285,12 @@ export default function TerminalView({
       }
     };
     const runConnect = async () => {
-      if (connecting || disposed) return;
+      if (disposed) return;
+      if (connecting) {
+        // 已连接时的重连请求与正在进行的握手错开；首次握手进行中则无需重复连
+        if (connected) pendingReconnect = true;
+        return;
+      }
       connecting = true;
       const gen = ++startupGen;
       try {
@@ -295,6 +301,10 @@ export default function TerminalView({
           cols: term.cols || 80,
           rows: term.rows || 24,
         });
+        if (disposed) {
+          invoke("ssh_close", { sessionId }).catch(() => {});
+          return;
+        }
         connected = true;
         if (sid !== sessionId) {
           term.writeln(`\r\n\x1b[31m会话标识不一致：${sid}\x1b[0m`);
@@ -320,12 +330,18 @@ export default function TerminalView({
           }, 420);
         }
       } catch (e) {
+        if (disposed) return;
         connected = false;
         setClosedInfo({ reason: cleanConnectError(String(e)), at: new Date() });
         onFailed?.(String(e));
       } finally {
         connecting = false;
-        setReconnecting(false);
+        if (!disposed) setReconnecting(false);
+        if (pendingReconnect && !disposed) {
+          pendingReconnect = false;
+          setReconnecting(true);
+          window.setTimeout(() => { void runConnect(); }, 0);
+        }
       }
     };
     connectRef.current = runConnect;
@@ -342,6 +358,7 @@ export default function TerminalView({
         return runConnect();
       })
       .catch((e) => {
+        if (disposed) return;
         setClosedInfo({ reason: cleanConnectError(String(e)), at: new Date() });
         onFailed?.(String(e));
       });

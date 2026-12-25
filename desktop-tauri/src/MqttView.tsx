@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { MqttBroker, Session } from "./types";
 import { save } from "@tauri-apps/plugin-dialog";
+import { beginPaneResize, readStoredSize } from "./paneResize";
+
+const MQTT_DETAIL_HEIGHT_KEY = "sshtools.layout.mqttDetailHeight.v1";
 
 const PER_TOPIC_LIMIT = 500;
 const TOTAL_LIMIT = 1800;
@@ -112,6 +116,9 @@ export default function MqttView({
   const [topicFilter, setTopicFilter] = useState("");
   const [pause, setPause] = useState(false);
   const [selectedMsg, setSelectedMsg] = useState<Msg | null>(null);
+  const [detailHeight, setDetailHeight] = useState(() =>
+    readStoredSize(MQTT_DETAIL_HEIGHT_KEY, 180, 90, 520)
+  );
   const [muted, setMuted] = useState<Set<string>>(() => new Set(loadMuted(broker?.id)));
   const [latestOnly, setLatestOnly] = useState(false);
   const [totalCount, setTotalCount] = useState(0);
@@ -473,6 +480,35 @@ export default function MqttView({
 
   const tabs = session.tabs;
 
+  function beginDetailResize(e: ReactPointerEvent<HTMLDivElement>) {
+    const start = detailHeight;
+    let current = start;
+    beginPaneResize(
+      e,
+      "y",
+      (delta) => {
+        current = Math.max(90, Math.min(520, start - delta));
+        setDetailHeight(current);
+      },
+      () => {
+        try {
+          localStorage.setItem(MQTT_DETAIL_HEIGHT_KEY, String(Math.round(current)));
+        } catch {
+          /* ignore */
+        }
+      }
+    );
+  }
+
+  function resetDetailHeight() {
+    setDetailHeight(180);
+    try {
+      localStorage.removeItem(MQTT_DETAIL_HEIGHT_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+
   return (
     <div className="mqtt">
       <div className="sub-tabs">
@@ -717,8 +753,20 @@ export default function MqttView({
           </div>
 
           {selectedMsg && (
-            <div className="mqtt-detail">
-              <div className="mqtt-detail-head">
+            <>
+              <div
+                className="pane-resizer horizontal mqtt-detail-resizer"
+                role="separator"
+                aria-orientation="horizontal"
+                title="拖拽调整消息详情高度，双击恢复默认"
+                onPointerDown={beginDetailResize}
+                onDoubleClick={resetDetailHeight}
+              />
+              <div
+                className="mqtt-detail"
+                style={{ height: detailHeight, flex: "0 0 auto", maxHeight: "none" }}
+              >
+                <div className="mqtt-detail-head">
                 <span>{selectedMsg.topic}</span>
                 <span className="m-ts">
                   {selectedMsg.ts} · QoS {selectedMsg.qos}
@@ -750,6 +798,7 @@ export default function MqttView({
                 </div>
               )}
             </div>
+            </>
           )}
         </div>
       )}

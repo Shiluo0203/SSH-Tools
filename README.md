@@ -6,20 +6,20 @@ SSH Tools 是一个基于 **Tauri 2 + React + Rust** 的桌面 SSH / SFTP / MQTT
 
 ## 当前版本
 
-- 版本：`0.3.54`
-- Windows：`release/SSHTools-0.3.54.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.54-amd64.deb`
+- 版本：`0.3.55`
+- Windows：`release/SSHTools-0.3.55.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.55-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.54.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.55.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.54-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.55-amd64.deb
 sudo apt-get install -f
 ```
 
@@ -64,6 +64,12 @@ sudo apt-get install -f
 - 远程配置文件编辑和压缩日志分析
 
 ## 更新记录
+
+### 0.3.55（2026-12-25）
+
+- **修复“明明已连接却仍亮红灯”**：连接状态从按主机单一值改为按会话独立维护（标签圆点、左侧主机状态、底部“已连接”计数均按会话计算，同主机多会话按 `已连接 > 连接中 > 失败` 汇总）；后端 SSH 重连引入会话 token 栅栏，握手期间旧标签关闭或再次重连时，迟到的 `ssh:closed` 与新通道会被丢弃，避免覆盖新连接状态。
+- **补齐分栏拖拽调节**：SFTP 远程文件列表与右侧图片 / 点云 / 编辑器 / 文档预览之间新增可拖拽分隔条（限制预览与文件列表最小宽度，双击恢复默认宽度并记住上次宽度，窗口缩放时自动收敛不溢出）；终端左右分屏支持拖拽调整比例（双击恢复均分并记住比例）；日志查看器左侧文件栏与双日志对比窗格均支持拖拽调宽（双击复位并记住尺寸）；MQTT 消息列表与详情区支持上下拖拽调整高度。可拖拽分隔条统一为细分隔线，悬停/拖动时高亮主题绿色。
+- 验收：Ubuntu v0.3.55 实际连接测试主机，标签/侧栏/底部状态均为已连接；两个会话同时在线状态正确；SFTP 图片预览拖拽调宽、终端分屏拖拽、日志侧栏与对比窗格拖拽均实测生效；版本号与 Windows exe / Ubuntu deb 同步更新。
 
 ### 0.3.54（2026-12-25）
 

@@ -19,11 +19,13 @@ import SettingsDialog, { type SettingsTab } from "./SettingsDialog";
 import { APP_VERSION } from "./version";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { cleanConnectError } from "./connectError";
+import { beginPaneResize, readStoredSize } from "./paneResize";
 import type { AuditRow, Host, Group, MqttBroker, Session } from "./types";
 
 const TREE_WIDTH_KEY = "sshtools.layout.treeWidth.v1";
 const TREE_MIN = 190;
 const TREE_MAX = 420;
+const SPLIT_RATIO_KEY = "sshtools.layout.splitRatio.v1";
 
 function readLayoutWidth(key: string, fallback: number, min: number, max: number) {
   try {
@@ -244,8 +246,20 @@ export default function App() {
     window.dispatchEvent(new CustomEvent("sshtools:broadcast", { detail: { on: broadcastOn } }));
   }, [broadcastOn]);
 
-  // --- 健康状态（先全部 unknown，后面补真实检测） ---
-  const [health, setHealth] = useState<HealthCache>({});
+  // 连接状态按会话记录：同一主机可开多个标签（复制标签），一个会话失败不会把仍连着的会话标红
+  const [sessionHealth, setSessionHealth] = useState<Record<string, HealthKind>>({});
+  const health = useMemo<HealthCache>(() => {
+    const out: HealthCache = {};
+    for (const s of sessions) {
+      if (s.kind !== "ssh" || s.hostId == null) continue;
+      const hk: HealthKind = sessionHealth[s.id] ?? "unknown";
+      const prev: HealthKind = out[s.hostId] ?? "unknown";
+      if (hk === "ok") out[s.hostId] = "ok";
+      else if (prev !== "ok" && hk === "connecting") out[s.hostId] = "connecting";
+      else if (prev === "unknown" && hk === "fail") out[s.hostId] = "fail";
+    }
+    return out;
+  }, [sessions, sessionHealth]);
   // MQTT Broker 的真实连接状态：只有连上的 Broker 才显示绿点
   const [brokerConnected, setBrokerConnected] = useState<Record<number, boolean>>({});
   // 已连接主机的端口延迟（毫秒），每 5 秒刷新
@@ -313,6 +327,10 @@ export default function App() {
   const [treeWidth, setTreeWidth] = useState(() =>
     readLayoutWidth(TREE_WIDTH_KEY, 252, TREE_MIN, TREE_MAX)
   );
+  const [splitRatio, setSplitRatio] = useState(() =>
+    readStoredSize(SPLIT_RATIO_KEY, 50, 25, 75)
+  );
+  const viewerRef = useRef<HTMLDivElement>(null);
   const [deviceOpen, setDeviceOpen] = useState(false);
   const resizeRef = useRef<{
     startX: number;
@@ -437,6 +455,28 @@ export default function App() {
     }, 160);
     return () => window.clearTimeout(t);
   }, [treeWidth]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      try {
+        localStorage.setItem(SPLIT_RATIO_KEY, String(Math.round(splitRatio)));
+      } catch {
+        /* localStorage 不可用时只在当前窗口生效 */
+      }
+    }, 160);
+    return () => window.clearTimeout(t);
+  }, [splitRatio]);
+
+  function beginSplitResize(e: ReactPointerEvent<HTMLDivElement>) {
+    const rect = viewerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const startRatio = splitRatio;
+    const usable = Math.max(1, rect.width - 6);
+    beginPaneResize(e, "x", (delta) => {
+      const next = startRatio + (delta / usable) * 100;
+      setSplitRatio(Math.max(25, Math.min(75, next)));
+    });
+  }
 
   function beginColumnResize(e: ReactPointerEvent<HTMLDivElement>) {
     if (e.button !== 0) return;
@@ -920,8 +960,8 @@ export default function App() {
       setPickerOpen(false);
       return;
     }
-    setHealth((prev) => ({ ...prev, [host.id]: "connecting" }));
     const sid = `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    setSessionHealth((prev) => ({ ...prev, [sid]: "connecting" }));
     setSessions((prev) => [
       ...prev,
       {
@@ -938,8 +978,8 @@ export default function App() {
     setPickerOpen(false);
   }
 
-  function onSessionConnectResult(hostId: number, ok: boolean, message?: string) {
-    setHealth((prev) => ({ ...prev, [hostId]: ok ? "ok" : "fail" }));
+  function onSessionConnectResult(sessionId: string, hostId: number, ok: boolean, message?: string) {
+    setSessionHealth((prev) => ({ ...prev, [sessionId]: ok ? "ok" : "fail" }));
     if (!ok) {
       const target = hosts.find((h) => h.id === hostId);
       const label = target ? target.name : `主机 #${hostId}`;
@@ -957,9 +997,13 @@ export default function App() {
       invoke("ssh_close", { sessionId: sid }).catch(() => {});
     }
     setSessions(remaining);
+    setSessionHealth((prev) => {
+      const next = { ...prev };
+      delete next[sid];
+      return next;
+    });
     if (splitSessionId === sid || remaining.length < 2) setSplitSessionId(null);
     if (target?.kind === "ssh" && target.hostId != null && !remaining.some((s) => s.kind === "ssh" && s.hostId === target.hostId)) {
-      setHealth((prev) => ({ ...prev, [target.hostId!]: "unknown" }));
       setLatencies((prev) => {
         const next = { ...prev };
         delete next[target.hostId!];
@@ -979,9 +1023,7 @@ export default function App() {
       return;
     }
     setActiveSession(sid);
-    if (s.hostId != null) {
-      setHealth((prev) => ({ ...prev, [s.hostId!]: "connecting" }));
-    }
+    setSessionHealth((prev) => ({ ...prev, [sid]: "connecting" }));
     setSessions((prev) =>
       prev.map((x) => (x.id === sid ? { ...x, activeTab: "终端" } : x))
     );
@@ -1010,12 +1052,12 @@ export default function App() {
     const closedHostIds = sessions
       .filter((s) => s.id !== keepId && s.kind === "ssh" && s.hostId != null && s.hostId !== keepHostId)
       .map((s) => s.hostId!);
+    setSessionHealth((prev) => {
+      const next = { ...prev };
+      for (const s of sessions) if (s.id !== keepId) delete next[s.id];
+      return next;
+    });
     if (closedHostIds.length) {
-      setHealth((prev) => {
-        const next = { ...prev };
-        for (const id of closedHostIds) next[id] = "unknown";
-        return next;
-      });
       setLatencies((prev) => {
         const next = { ...prev };
         for (const id of closedHostIds) delete next[id];
@@ -1045,12 +1087,12 @@ export default function App() {
     const closedHostIds = sideSessions
       .filter((s) => s.kind === "ssh" && s.hostId != null && s.hostId !== keepHostId)
       .map((s) => s.hostId!);
+    setSessionHealth((prev) => {
+      const next = { ...prev };
+      for (const id of drop) delete next[id];
+      return next;
+    });
     if (closedHostIds.length) {
-      setHealth((prev) => {
-        const next = { ...prev };
-        for (const id of closedHostIds) next[id] = "unknown";
-        return next;
-      });
       setLatencies((prev) => {
         const next = { ...prev };
         for (const id of closedHostIds) delete next[id];
@@ -1076,6 +1118,7 @@ export default function App() {
       .filter((s) => s.kind === "ssh" && s.hostId === src.hostId && s.copyNo)
       .reduce((n, s) => Math.max(n, s.copyNo || 0), 0);
     const copy: Session = { ...src, id: newId, copyNo: maxCopy + 1 };
+    setSessionHealth((prev) => ({ ...prev, [newId]: "connecting" }));
     setSessions((prev) => [...prev, copy]);
     setActiveSession(newId);
     showToast(`已复制标签页「${src.title}」`);
@@ -1556,7 +1599,7 @@ export default function App() {
   const searchMode = keyword.trim().length > 0;
   const connectedCount = sessions.filter(
     (s) =>
-      (s.kind === "ssh" && s.hostId != null && health[s.hostId] === "ok") ||
+      (s.kind === "ssh" && (sessionHealth[s.id] ?? "unknown") === "ok") ||
       (s.kind === "mqtt" && s.brokerId != null && !!brokerConnected[s.brokerId])
   ).length;
 
@@ -1792,7 +1835,7 @@ export default function App() {
               const h = hosts.find((x) => x.id === s.hostId) ?? null;
               const hk: HealthKind =
                 s.kind === "ssh" && h
-                  ? health[h.id] ?? "unknown"
+                  ? sessionHealth[s.id] ?? "unknown"
                   : s.kind === "mqtt" && s.brokerId != null && brokerConnected[s.brokerId]
                     ? "ok"
                     : "unknown";
@@ -1935,7 +1978,7 @@ export default function App() {
                         onToast={showToast}
                         onRun={(command) => {
                           if (active.kind !== "ssh" || active.hostId == null) return;
-                          if (health[active.hostId] !== "ok") {
+                          if ((sessionHealth[active.id] ?? "unknown") !== "ok") {
                             showToast("终端尚未连接", false);
                             return;
                           }
@@ -1958,7 +2001,11 @@ export default function App() {
         )}
 
         {active ? (
-          <div className={"viewer" + (splitActive ? " split" : "")}>
+          <div
+            ref={viewerRef}
+            className={"viewer" + (splitActive ? " split" : "")}
+            style={splitActive ? { gridTemplateColumns: `${splitRatio}fr 6px ${100 - splitRatio}fr` } : undefined}
+          >
             {sessions.map((s) => {
               const isMainPane = s.id === activeSession;
               const isSplitPane = splitActive && s.id === splitSessionId;
@@ -1994,8 +2041,8 @@ export default function App() {
                     onToast={showToast}
                     onConnectResult={onSessionConnectResult}
                     reconnectSignal={reconnects[s.id] ?? 0}
-                    onClosed={(hostId) => {
-                      setHealth((prev) => ({ ...prev, [hostId]: "fail" }));
+                    onClosed={(sessionId, hostId) => {
+                      setSessionHealth((prev) => ({ ...prev, [sessionId]: "fail" }));
                       const name = hosts.find((h) => h.id === hostId)?.name;
                       showToast(`${name ? `${name} · ` : ""}连接已断开，按任意键或双击标签重连`, false);
                     }}
@@ -2004,6 +2051,16 @@ export default function App() {
               </div>
               );
             })}
+            {splitActive && (
+              <div
+                className="pane-resizer vertical split-resizer"
+                role="separator"
+                aria-orientation="vertical"
+                title="拖拽调整左右分屏宽度，双击恢复均分"
+                onPointerDown={beginSplitResize}
+                onDoubleClick={() => setSplitRatio(50)}
+              />
+            )}
           </div>
         ) : (
           <div className="viewer empty">
@@ -2041,7 +2098,7 @@ export default function App() {
                 <IcClose />
               </button>
             </div>
-            {deviceHost && active && active.kind === "ssh" && health[deviceHost.id] === "ok" ? (
+            {deviceHost && active && active.kind === "ssh" && (sessionHealth[active.id] ?? "unknown") === "ok" ? (
               <DeviceStatusPanel host={deviceHost} />
             ) : (
               <div className="device-pop-empty">先打开一台已连接的 SSH 主机，再查看设备状态。</div>
@@ -3190,10 +3247,10 @@ function SessionView({
   visible?: boolean;
   hosts: Host[];
   reconnectSignal?: number;
-  onClosed?: (hostId: number) => void;
+  onClosed?: (sessionId: string, hostId: number) => void;
   onSwitchTab: (tab: string) => void;
   onToast: (text: string, ok?: boolean) => void;
-  onConnectResult: (hostId: number, ok: boolean, message?: string) => void;
+  onConnectResult: (sessionId: string, hostId: number, ok: boolean, message?: string) => void;
 }) {
   const host = hosts.find((h) => h.id === session.hostId) ?? null;
   const [sftpMounted, setSftpMounted] = useState(false);
@@ -3218,9 +3275,9 @@ function SessionView({
             visible={visible}
             startupCommands={host.startupCommands ?? ""}
             reconnectSignal={reconnectSignal}
-            onClosed={() => onClosed?.(host.id)}
-            onConnected={() => onConnectResult(host.id, true)}
-            onFailed={(msg) => onConnectResult(host.id, false, msg)}
+            onClosed={() => onClosed?.(session.id, host.id)}
+            onConnected={() => onConnectResult(session.id, host.id, true)}
+            onFailed={(msg) => onConnectResult(session.id, host.id, false, msg)}
             onToast={onToast}
           />
           {sftpMounted && (

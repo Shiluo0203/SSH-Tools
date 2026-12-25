@@ -203,6 +203,8 @@ export default function DocumentViewer({
   const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
   const pptxRef = useRef<PptxPreviewer | null>(null);
+  const pptxBytesRef = useRef<Uint8Array | null>(null);
+  const pptxWidthRef = useRef(0);
   const workbookRef = useRef<WorkBook | null>(null);
   const xlsxModRef = useRef<XlsxModule | null>(null);
 
@@ -230,6 +232,8 @@ export default function DocumentViewer({
         }
         pptxRef.current = null;
       }
+      pptxBytesRef.current = null;
+      pptxWidthRef.current = 0;
       if (docxHostRef.current) docxHostRef.current.innerHTML = "";
       if (pptxHostRef.current) pptxHostRef.current.innerHTML = "";
       workbookRef.current = null;
@@ -345,6 +349,8 @@ export default function DocumentViewer({
           const stageWidth = Math.max(300, Math.floor((stageRef.current?.clientWidth || 640) - 36));
           const previewer = init(host, { width: stageWidth, height: 0, mode: "list" }) as PptxPreviewer;
           pptxRef.current = previewer;
+          pptxWidthRef.current = stageWidth;
+          pptxBytesRef.current = got.bytes.slice();
           const buf = got.bytes.buffer.slice(
             got.bytes.byteOffset,
             got.bytes.byteOffset + got.bytes.byteLength
@@ -400,6 +406,58 @@ export default function DocumentViewer({
       window.removeEventListener("resize", measure);
     };
   }, []);
+
+  // PPTX 内容按固定宽度排版：面板拖拽/窗口尺寸变化后，防抖按新宽度重新排版
+  useEffect(() => {
+    if (phase !== "ready" || kind !== "pptx") return;
+    const bytes = pptxBytesRef.current;
+    if (!bytes) return;
+    const width = Math.max(
+      300,
+      Math.floor((stageBox.w || stageRef.current?.clientWidth || 640) - 36)
+    );
+    if (Math.abs(width - pptxWidthRef.current) < 24) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const host = pptxHostRef.current;
+      if (!host) return;
+      try {
+        pptxRef.current?.destroy();
+      } catch {
+        /* ignore */
+      }
+      pptxRef.current = null;
+      host.innerHTML = "";
+      try {
+        const { init } = await import("pptx-preview");
+        if (cancelled) return;
+        const previewer = init(host, { width, height: 0, mode: "list" }) as PptxPreviewer;
+        pptxRef.current = previewer;
+        pptxWidthRef.current = width;
+        const copy = bytes.slice();
+        const buf = copy.buffer.slice(
+          copy.byteOffset,
+          copy.byteOffset + copy.byteLength
+        ) as ArrayBuffer;
+        await previewer.preview(buf);
+        if (cancelled) {
+          try {
+            previewer.destroy();
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+        setSlideCount(previewer.slideCount || 0);
+      } catch (e: any) {
+        if (!cancelled) setLoadNote(`演示文稿重排失败：${String(e?.message ?? e)}`);
+      }
+    }, 160);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [stageBox.w, phase, kind]);
 
   // 切换工作表时生成表格视图
   useEffect(() => {

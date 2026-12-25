@@ -323,28 +323,56 @@ pub async fn open_session(
     rows: u32,
     session_id: Option<String>,
 ) -> Result<String, String> {
-    let handle = get_handle(&state, host_id, password).await?;
-    let mut channel = open_channel(&handle).await?;
-    channel
-        .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
-        .await
-        .map_err(|e| format!("申请 PTY 失败：{e}"))?;
-    channel
-        .request_shell(true)
-        .await
-        .map_err(|e| format!("启动 shell 失败：{e}"))?;
-
     let session_id = session_id.unwrap_or_else(uuid_like);
     let (tx, mut rx) = mpsc::unbounded_channel::<SessionCmd>();
 
+    // 先占位并作废旧连接，再开始网络握手：
+    // 这样旧 channel 在重连/关闭过程中的迟到 close 事件不会再被当成“当前连接断开”发到前端。
     let token = uuid_like();
     {
         let mut map = state.sessions.lock().unwrap();
-        // 同会话重连：先关掉旧 channel，旧任务因 token 不再匹配不会误发断开事件
         if let Some((old_tx, _)) = map.remove(&session_id) {
             let _ = old_tx.send(SessionCmd::Close);
         }
         map.insert(session_id.clone(), (tx, token.clone()));
+    }
+
+    let handshake = async {
+        let handle = get_handle(&state, host_id, password).await?;
+        let channel = open_channel(&handle).await?;
+        channel
+            .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+            .await
+            .map_err(|e| format!("申请 PTY 失败：{e}"))?;
+        channel
+            .request_shell(true)
+            .await
+            .map_err(|e| format!("启动 shell 失败：{e}"))?;
+        Ok::<_, String>(channel)
+    }
+    .await;
+
+    let mut channel = match handshake {
+        Ok(ch) => ch,
+        Err(e) => {
+            let mut map = state.sessions.lock().unwrap();
+            if map.get(&session_id).map(|(_, t)| t == &token).unwrap_or(false) {
+                map.remove(&session_id);
+            }
+            return Err(e);
+        }
+    };
+
+    // 握手期间标签页可能已关闭或又发起了一次重连；槽位 token 变化说明本次已过期。
+    let still_current = {
+        let map = state.sessions.lock().unwrap();
+        map.get(&session_id)
+            .map(|(_, t)| t == &token)
+            .unwrap_or(false)
+    };
+    if !still_current {
+        let _ = channel.close().await;
+        return Err("连接已取消".into());
     }
 
     let sid = session_id.clone();

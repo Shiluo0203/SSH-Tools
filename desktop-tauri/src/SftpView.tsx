@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -21,6 +22,9 @@ import {
 } from "./FsTypes";
 import { TransfersPanel, useTransfers } from "./Transfers";
 import CtxIcon from "./CtxIcon";
+import { beginPaneResize } from "./paneResize";
+
+const PREVIEW_WIDTH_KEY = "sshtools.layout.sftpPreviewWidth.v1";
 
 function baseName(p: string) {
   const s = p.replace(/[\\/]+$/, "");
@@ -55,8 +59,20 @@ export default function SftpView({
   const [imageTarget, setImageTarget] = useState<ImageTarget | null>(null);
   const [docTarget, setDocTarget] = useState<DocumentTarget | null>(null);
   const [editorDirty, setEditorDirty] = useState(false);
+  const [previewWidth, setPreviewWidth] = useState<number | null>(() => {
+    try {
+      const raw = localStorage.getItem(PREVIEW_WIDTH_KEY);
+      if (!raw) return null;
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    } catch {
+      return null;
+    }
+  });
   const [osDrag, setOsDrag] = useState(false);
   const [, setBusy] = useState(false);
+  const sftpMainRef = useRef<HTMLDivElement>(null);
+  const previewHostRef = useRef<HTMLDivElement>(null);
   /** 同名文件处理询问：count 个冲突，用户一次性选择策略 */
   const [conflict, setConflict] = useState<{
     count: number;
@@ -546,9 +562,60 @@ export default function SftpView({
     });
   }
 
+  const hasPreview = !!(editing || cloudTarget || imageTarget || docTarget);
+
+  // 记住的预览宽度可能来自更宽的窗口；打开预览或窗口缩放时按当前可用宽度收敛。
+  useEffect(() => {
+    if (previewWidth == null || !hasPreview) return;
+    const clamp = () => {
+      const main = sftpMainRef.current;
+      if (!main) return;
+      const max = Math.max(320, Math.floor(main.getBoundingClientRect().width) - 366);
+      setPreviewWidth((w) => (w != null && w > max ? max : w));
+    };
+    clamp();
+    window.addEventListener("resize", clamp);
+    return () => window.removeEventListener("resize", clamp);
+  }, [previewWidth, hasPreview]);
+
+  function beginPreviewResize(e: ReactPointerEvent<HTMLDivElement>) {
+    const main = sftpMainRef.current;
+    const host = previewHostRef.current;
+    if (!main || !host) return;
+    const mainWidth = main.getBoundingClientRect().width;
+    const startWidth = host.getBoundingClientRect().width;
+    const minWidth = 320;
+    const maxWidth = Math.max(minWidth, mainWidth - 360 - 6);
+    let current = startWidth;
+    beginPaneResize(
+      e,
+      "x",
+      (delta) => {
+        current = Math.max(minWidth, Math.min(maxWidth, startWidth - delta));
+        setPreviewWidth(current);
+      },
+      () => {
+        try {
+          localStorage.setItem(PREVIEW_WIDTH_KEY, String(Math.round(current)));
+        } catch {
+          /* localStorage 不可用时只在当前窗口生效 */
+        }
+      }
+    );
+  }
+
+  function resetPreviewWidth() {
+    setPreviewWidth(null);
+    try {
+      localStorage.removeItem(PREVIEW_WIDTH_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+
   return (
     <div className="sftp-view">
-      <div className="sftp-main">
+      <div className="sftp-main" ref={sftpMainRef}>
         <div className="sftp-pane">
           <FilePane
             mode="remote"
@@ -609,36 +676,58 @@ export default function SftpView({
             </div>
           )}
         </div>
-        {editing && (
-          <EditorPanel
-            target={editing}
-            onClose={() => {
-              setEditing(null);
-              setEditorDirty(false);
-            }}
-            onSaved={() => setReload((v) => v + 1)}
-            onToast={onToast}
-            onDirtyChange={setEditorDirty}
-          />
-        )}
-        {cloudTarget && (
-          <PointCloudViewer
-            target={cloudTarget}
-            onClose={() => setCloudTarget(null)}
-            onToast={onToast}
-          />
-        )}
-        {imageTarget && (
-          <ImageViewer
-            target={imageTarget}
-            onClose={() => setImageTarget(null)}
-          />
-        )}
-        {docTarget && (
-          <DocumentViewer
-            target={docTarget}
-            onClose={() => setDocTarget(null)}
-          />
+        {hasPreview && (
+          <>
+            <div
+              className="pane-resizer vertical sftp-preview-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              title="拖拽调整预览面板宽度，双击恢复默认"
+              onPointerDown={beginPreviewResize}
+              onDoubleClick={resetPreviewWidth}
+            />
+            <div
+              className="sftp-preview"
+              ref={previewHostRef}
+              style={
+                previewWidth != null
+                  ? { flex: `0 0 ${previewWidth}px`, width: `${previewWidth}px` }
+                  : undefined
+              }
+            >
+              {editing && (
+                <EditorPanel
+                  target={editing}
+                  onClose={() => {
+                    setEditing(null);
+                    setEditorDirty(false);
+                  }}
+                  onSaved={() => setReload((v) => v + 1)}
+                  onToast={onToast}
+                  onDirtyChange={setEditorDirty}
+                />
+              )}
+              {cloudTarget && (
+                <PointCloudViewer
+                  target={cloudTarget}
+                  onClose={() => setCloudTarget(null)}
+                  onToast={onToast}
+                />
+              )}
+              {imageTarget && (
+                <ImageViewer
+                  target={imageTarget}
+                  onClose={() => setImageTarget(null)}
+                />
+              )}
+              {docTarget && (
+                <DocumentViewer
+                  target={docTarget}
+                  onClose={() => setDocTarget(null)}
+                />
+              )}
+            </div>
+          </>
         )}
       </div>
 
