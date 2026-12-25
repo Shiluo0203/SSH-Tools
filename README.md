@@ -6,20 +6,20 @@ SSH Tools 是一个基于 **Tauri 2 + React + Rust** 的桌面 SSH / SFTP / MQTT
 
 ## 当前版本
 
-- 版本：`0.3.55`
-- Windows：`release/SSHTools-0.3.55.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.55-amd64.deb`
+- 版本：`0.3.56`
+- Windows：`release/SSHTools-0.3.56.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.56-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.55.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.56.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.55-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.56-amd64.deb
 sudo apt-get install -f
 ```
 
@@ -64,6 +64,12 @@ sudo apt-get install -f
 - 远程配置文件编辑和压缩日志分析
 
 ## 更新记录
+
+### 0.3.56（2026-12-25）
+
+- **优化编辑主机弹窗底栏**：“测试连通性”按钮移到弹窗底栏，与“取消 / 保存”保持同一行；按钮固定宽度（`104px`）且不参与收缩，连接失败提示在按钮与操作按钮之间自动换行，不会再挤压按钮导致“测试连通性”折成两行；同时去掉失败提示重复的“连接失败：”前缀。
+- **修复操作审计停止更新**：旧版 `audit_logs` 表保留了 `action` / `target_type` 等 `NOT NULL` 且无默认值的列，新版只写 `ts/level/category/target/message` 导致每次写入都因约束失败被静默丢弃。迁移现会自动重建旧表并保留历史记录，同时从旧 `detail_json` 补齐目标地址与原因；新版本恢复记录终端连接/断开、主机/分组/Broker 保存与删除、路由切换和端口转发等操作。
+- **审计弹窗更易读**：新增审计用途说明；类别从英文代码显示为中文（如“终端连接 / 终端断开 / 保存主机 / 切换路由”），鼠标悬停仍可看到原始类别代码。
 
 ### 0.3.55（2026-12-25）
 

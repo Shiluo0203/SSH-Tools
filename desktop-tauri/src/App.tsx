@@ -26,6 +26,24 @@ const TREE_WIDTH_KEY = "sshtools.layout.treeWidth.v1";
 const TREE_MIN = 190;
 const TREE_MAX = 420;
 const SPLIT_RATIO_KEY = "sshtools.layout.splitRatio.v1";
+const AUDIT_LABELS: Record<string, string> = {
+  connect: "终端连接",
+  disconnect: "终端断开",
+  ssh_connect: "终端连接",
+  ssh_close: "终端断开",
+  host_create: "新建主机",
+  host_update: "保存主机",
+  host_save: "保存主机",
+  host_delete: "删除主机",
+  host_route: "切换路由",
+  group_create: "新建分组",
+  group_rename: "重命名分组",
+  group_delete: "删除分组",
+  broker_save: "保存 Broker",
+  broker_delete: "删除 Broker",
+  tunnel_start: "启动端口转发",
+  tunnel_stop: "停止端口转发",
+};
 
 function readLayoutWidth(key: string, fallback: number, min: number, max: number) {
   try {
@@ -2749,6 +2767,9 @@ export default function App() {
         <div className="dlg-mask" onClick={() => setAuditOpen(false)}>
           <div className="dlg audit-dlg" onClick={(e) => e.stopPropagation()}>
             <div className="dlg-title">操作审计 · 最近 {auditRows.length} 条</div>
+            <div className="audit-note">
+              记录本机的主机/分组/Broker 修改、终端连接与断开、路由切换和端口转发等操作，仅保存在本机数据库。
+            </div>
             <div className="dlg-body audit-body">
               {auditLoading ? (
                 <div className="fp-tip">读取中…</div>
@@ -2765,7 +2786,7 @@ export default function App() {
                   {auditRows.map((r) => (
                     <div className="audit-row" key={r.id}>
                       <span className="a-ts">{r.ts}</span>
-                      <span className="a-cat">{r.category}</span>
+                      <span className="a-cat" title={r.category}>{AUDIT_LABELS[r.category] ?? r.category}</span>
                       <span className="a-target">{r.target}</span>
                       <span className="a-msg">{r.message}</span>
                     </div>

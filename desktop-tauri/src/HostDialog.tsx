@@ -134,7 +134,8 @@ export default function HostDialog({
       setTestText(`连接成功：${msg}`);
       setTestColor("#15803d");
     } catch (e: any) {
-      setTestText(`连接失败：${e}`);
+      const raw = String(e ?? "未知错误").replace(/^连接失败[:：]\s*/, "");
+      setTestText(`连接失败：${raw || "未知错误"}`);
       setTestColor("#b91c1c");
     } finally {
       setTesting(false);
@@ -376,31 +377,31 @@ export default function HostDialog({
             终端每次连接成功后按顺序发送启动命令；空行会被忽略，例如 <code>cd /opt/app</code>。
           </div>
 
-          {/* 测试 + 保存 */}
-          <div className="dlg-test-row">
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={testConnection}
-              disabled={testing}
-            >
-              {testing ? "检测中…" : "测试连通性"}
-            </button>
-            {testText && (
-              <span className="dlg-test-msg" style={{ color: testColor }}>
-                {testText}
-              </span>
-            )}
-          </div>
+          {/* 测试按钮与失败提示统一放到弹窗底栏，和取消/保存保持同一行 */}
         </div>
 
-        <div className="dlg-foot">
-          <button className="btn-ghost" onClick={onClose}>
-            取消
+        <div className="dlg-foot host-dlg-foot">
+          <button
+            type="button"
+            className="btn-ghost host-test-btn"
+            onClick={testConnection}
+            disabled={testing}
+          >
+            {testing ? "检测中…" : "测试连通性"}
           </button>
-          <button className="btn-primary" onClick={save}>
-            保存
-          </button>
+          {testText && (
+            <span className="host-test-msg" style={{ color: testColor }}>
+              {testText}
+            </span>
+          )}
+          <div className="host-foot-actions">
+            <button className="btn-ghost" onClick={onClose}>
+              取消
+            </button>
+            <button className="btn-primary" onClick={save}>
+              保存
+            </button>
+          </div>
         </div>
       </div>
     </div>

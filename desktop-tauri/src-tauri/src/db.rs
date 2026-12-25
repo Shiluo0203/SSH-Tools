@@ -114,6 +114,74 @@ fn migrate_audit_logs(conn: &mut Connection) -> Result<()> {
             )?;
         }
     }
+
+    // 旧版表还有 NOT NULL 且无默认值的列（如 actor/action/target_type/detail_json）。
+    // 新版写入只填 ts/level/category/target/message，若不重建表，所有新审计都会因约束失败被丢弃。
+    let blocking_legacy = {
+        let mut stmt = tx.prepare("PRAGMA table_info(audit_logs)")?;
+        let cols = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        cols.iter().any(|(name, notnull, dflt)| {
+            *notnull != 0
+                && dflt.is_none()
+                && (name.eq_ignore_ascii_case("action")
+                    || name.eq_ignore_ascii_case("target_type"))
+        })
+    };
+    if blocking_legacy {
+        if has("detail_json") {
+            // 把旧版 detail_json 里的主机地址/原因/用户补成可读的目标与内容，避免迁移后出现空列。
+            let _ = tx.execute(
+                "UPDATE audit_logs SET
+                    target = CASE
+                        WHEN COALESCE(target, '') = '' AND json_valid(COALESCE(detail_json, '{}'))
+                        THEN COALESCE(json_extract(detail_json, '$.host'), '')
+                        ELSE target END,
+                    message = CASE
+                        WHEN COALESCE(message, '') = '' AND json_valid(COALESCE(detail_json, '{}'))
+                        THEN COALESCE(
+                            json_extract(detail_json, '$.reason'),
+                            json_extract(detail_json, '$.message'),
+                            json_extract(detail_json, '$.user'),
+                            ''
+                        )
+                        ELSE message END",
+                [],
+            );
+        }
+        let cat_expr = if has("action") {
+            "COALESCE(NULLIF(category, ''), NULLIF(action, ''), 'legacy')"
+        } else {
+            "COALESCE(NULLIF(category, ''), 'legacy')"
+        };
+        tx.execute_batch(&format!(
+            "CREATE TABLE audit_logs_rebuild (
+                id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts       TEXT NOT NULL,
+                level    TEXT NOT NULL DEFAULT 'info',
+                category TEXT NOT NULL,
+                target   TEXT,
+                message  TEXT NOT NULL
+            );
+            INSERT INTO audit_logs_rebuild (id, ts, level, category, target, message)
+            SELECT id,
+                   COALESCE(ts, ''),
+                   COALESCE(NULLIF(level, ''), 'info'),
+                   {cat_expr},
+                   COALESCE(target, ''),
+                   COALESCE(message, '')
+              FROM audit_logs;
+            DROP TABLE audit_logs;
+            ALTER TABLE audit_logs_rebuild RENAME TO audit_logs;"
+        ))?;
+    }
     tx.commit()
 }
 
@@ -313,6 +381,16 @@ pub fn get_host(id: i64) -> Result<Option<HostConn>> {
     }
 }
 
+pub fn host_brief(id: i64) -> Option<String> {
+    let conn = open().ok()?;
+    conn.query_row(
+        "SELECT name || ' · ' || username || '@' || host || ':' || port FROM hosts WHERE id = ?1",
+        [id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
 // ========== 写入 ==========
 
 pub fn save_host(input: HostInput) -> Result<i64> {
@@ -425,11 +503,13 @@ pub fn audit(category: &str, target: &str, message: &str) {
         Ok(c) => c,
         Err(_) => return,
     };
-    let _ = conn.execute(
+    if let Err(e) = conn.execute(
         "INSERT INTO audit_logs (ts, level, category, target, message)
          VALUES (?1, 'info', ?2, ?3, ?4)",
         rusqlite::params![ts, category, target, message],
-    );
+    ) {
+        eprintln!("audit write failed: {e}");
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -666,6 +746,40 @@ mod tests {
         assert_eq!(rows[0].ts, "2026-12-14 19:00:00");
         assert_eq!(rows[0].category, "sftp");
         assert_eq!(rows[0].message, "下载完成");
+    }
+
+    #[test]
+    fn rebuilds_legacy_audit_table_so_new_rows_can_be_written() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor TEXT NOT NULL DEFAULT 'local',
+                action TEXT NOT NULL,
+                target_type TEXT NOT NULL,
+                target_id TEXT NOT NULL DEFAULT '',
+                detail_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO audit_logs(action, target_type, target_id, detail_json, created_at)
+            VALUES ('connect', 'host', '2', '{\"host\":\"192.168.3.1\",\"user\":\"erc2500\"}', '2026-12-04 08:30:04');",
+        )
+        .unwrap();
+        migrate_audit_logs(&mut conn).unwrap();
+        // 迁移后必须能按新版字段写入，否则审计会在旧库上静默停止更新。
+        conn.execute(
+            "INSERT INTO audit_logs(ts, level, category, target, message)
+             VALUES ('2026-12-25 10:00:00', 'info', 'connect', 'bdcd-Wifi · erc2500@192.168.21.40:22', '终端会话已建立')",
+            [],
+        )
+        .unwrap();
+        let rows = list_audit_from(&conn, 10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].message, "终端会话已建立");
+        assert_eq!(rows[1].ts, "2026-12-04 08:30:04");
+        assert_eq!(rows[1].category, "connect");
+        assert_eq!(rows[1].target, "192.168.3.1");
+        assert_eq!(rows[1].message, "erc2500");
     }
 }
 

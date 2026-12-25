@@ -105,12 +105,26 @@ fn list_audit(limit: Option<i64>) -> Result<Vec<db::AuditRow>, String> {
 
 #[tauri::command]
 fn save_host(input: db::HostInput) -> Result<i64, String> {
-    db::save_host(input).map_err(|e| e.to_string())
+    let is_new = input.id.is_none();
+    let brief = format!(
+        "{} · {}@{}:{}",
+        input.name, input.username, input.host, input.port
+    );
+    let id = db::save_host(input).map_err(|e| e.to_string())?;
+    db::audit(
+        if is_new { "host_create" } else { "host_update" },
+        &brief,
+        if is_new { "已新建主机" } else { "已更新主机配置" },
+    );
+    Ok(id)
 }
 
 #[tauri::command]
 fn delete_host(id: i64) -> Result<(), String> {
-    db::delete_host(id).map_err(|e| e.to_string())
+    let brief = db::host_brief(id).unwrap_or_else(|| format!("主机 #{id}"));
+    db::delete_host(id).map_err(|e| e.to_string())?;
+    db::audit("host_delete", &brief, "已删除主机");
+    Ok(())
 }
 
 /// 拓扑卡/多路由切换：只更新连接端点与跳板链
@@ -122,7 +136,8 @@ fn update_host_endpoint(
     jump_chain: String,
 ) -> Result<(), String> {
     db::update_host_endpoint(id, &host, port, &jump_chain)?;
-    db::audit("host_route", &id.to_string(), &format!("切换连接端点 {host}:{port}"));
+    let brief = db::host_brief(id).unwrap_or_else(|| format!("主机 #{id}"));
+    db::audit("host_route", &brief, &format!("切换连接端点 {host}:{port}"));
     Ok(())
 }
 
@@ -138,29 +153,50 @@ fn move_host(id: i64, group_id: Option<i64>) -> Result<(), String> {
 
 #[tauri::command]
 fn create_group(name: String) -> Result<i64, String> {
-    db::create_group(&name).map_err(|e| e.to_string())
+    let id = db::create_group(&name).map_err(|e| e.to_string())?;
+    db::audit("group_create", &name, "已新建分组");
+    Ok(id)
 }
 
 #[tauri::command]
 fn rename_group(id: i64, name: String) -> Result<(), String> {
-    db::rename_group(id, &name).map_err(|e| e.to_string())
+    db::rename_group(id, &name).map_err(|e| e.to_string())?;
+    db::audit("group_rename", &name, "已重命名分组");
+    Ok(())
 }
 
 #[tauri::command]
 fn delete_group(id: i64) -> Result<(), String> {
-    db::delete_group(id).map_err(|e| e.to_string())
+    db::delete_group(id).map_err(|e| e.to_string())?;
+    db::audit("group_delete", &format!("分组 #{id}"), "已删除分组");
+    Ok(())
 }
 
 // ========== MQTT Broker CRUD ==========
 
 #[tauri::command]
 fn save_broker(input: db::BrokerInput) -> Result<i64, String> {
-    db::save_broker(input).map_err(|e| e.to_string())
+    let is_new = input.id.is_none();
+    let brief = format!("{} · {}:{}", input.name, input.host, input.port);
+    let id = db::save_broker(input).map_err(|e| e.to_string())?;
+    db::audit(
+        "broker_save",
+        &brief,
+        if is_new { "已新建 MQTT Broker" } else { "已更新 MQTT Broker" },
+    );
+    Ok(id)
 }
 
 #[tauri::command]
 fn delete_broker(id: i64) -> Result<(), String> {
-    db::delete_broker(id).map_err(|e| e.to_string())
+    let brief = db::get_broker(id)
+        .ok()
+        .flatten()
+        .map(|b| format!("{} · {}:{}", b.name, b.host, b.port))
+        .unwrap_or_else(|| format!("Broker #{id}"));
+    db::delete_broker(id).map_err(|e| e.to_string())?;
+    db::audit("broker_delete", &brief, "已删除 MQTT Broker");
+    Ok(())
 }
 
 // ========== SSH ==========
@@ -185,7 +221,8 @@ async fn ssh_connect(
         session_id,
     )
     .await?;
-    db::audit("ssh_connect", &sid, "新会话已建立");
+    let target = db::host_brief(host_id).unwrap_or(sid.clone());
+    db::audit("connect", &target, "终端会话已建立");
     Ok(sid)
 }
 
@@ -211,7 +248,7 @@ fn ssh_resize(
 #[tauri::command]
 fn ssh_close(state: tauri::State<'_, ssh::SshState>, session_id: String) {
     ssh::close(state.inner(), &session_id);
-    db::audit("ssh_close", &session_id, "会话已关闭");
+    db::audit("disconnect", &session_id, "终端会话已断开");
 }
 
 #[tauri::command]
@@ -292,7 +329,11 @@ async fn tunnel_stop(
     state: tauri::State<'_, tunnel::TunnelState>,
     id: String,
 ) -> Result<bool, String> {
-    Ok(tunnel::stop(state.inner(), &id).await)
+    let stopped = tunnel::stop(state.inner(), &id).await;
+    if stopped {
+        db::audit("tunnel_stop", &id, "端口转发已停止");
+    }
+    Ok(stopped)
 }
 
 #[tauri::command]
