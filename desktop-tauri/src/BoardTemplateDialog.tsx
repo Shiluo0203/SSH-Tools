@@ -1,6 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Group, Host } from "./types";
+import { useResizableColumns, ResizableTh, type ColSpec } from "./resizableColumns";
+
+const BOARD_COLUMNS_KEY = "sshtools.table.board.v1";
+const BOARD_COLUMNS: ColSpec[] = [
+  { key: "slot", defaultWidth: 48, min: 38 },
+  { key: "name", defaultWidth: 150, min: 74 },
+  { key: "role", defaultWidth: 120, min: 66 },
+  { key: "model", defaultWidth: 110, min: 66 },
+  { key: "ip", defaultWidth: 160, min: 86 },
+  { key: "port", defaultWidth: 64, min: 52 },
+  { key: "username", defaultWidth: 96, min: 60 },
+  { key: "notes", defaultWidth: 130, min: 66 },
+  { key: "del", defaultWidth: 30, min: 26 },
+];
 
 export interface BoardCard {
   id: string;
@@ -127,6 +141,7 @@ export default function BoardTemplateDialog({
   const [useJump, setUseJump] = useState(true);
   const [applying, setApplying] = useState(false);
   const wasOpen = useRef(false);
+  const boardCols = useResizableColumns(BOARD_COLUMNS_KEY, BOARD_COLUMNS);
 
   useEffect(() => {
     if (open && !wasOpen.current) {
@@ -380,17 +395,17 @@ export default function BoardTemplateDialog({
                     <span>子板卡（{active.boards.length}）</span>
                     <button className="btn-mini" onClick={addBoard}>+ 添加板卡</button>
                   </div>
-                  <div className="bt-board-table">
+                  <div className="bt-board-table" style={boardCols.style}>
                     <div className="bt-board-row bt-board-row-head">
-                      <span>槽位</span>
-                      <span>板卡名称*</span>
-                      <span>角色 / 用途</span>
-                      <span>型号</span>
-                      <span>IP 地址</span>
-                      <span>端口</span>
-                      <span>用户名</span>
-                      <span>备注</span>
-                      <span></span>
+                      <ResizableTh cols={boardCols} index={0}>槽位</ResizableTh>
+                      <ResizableTh cols={boardCols} index={1}>板卡名称*</ResizableTh>
+                      <ResizableTh cols={boardCols} index={2}>角色 / 用途</ResizableTh>
+                      <ResizableTh cols={boardCols} index={3}>型号</ResizableTh>
+                      <ResizableTh cols={boardCols} index={4}>IP 地址</ResizableTh>
+                      <ResizableTh cols={boardCols} index={5}>端口</ResizableTh>
+                      <ResizableTh cols={boardCols} index={6}>用户名</ResizableTh>
+                      <ResizableTh cols={boardCols} index={7}>备注</ResizableTh>
+                      <ResizableTh cols={boardCols} index={8} />
                     </div>
                     {active.boards.map((b) => (
                       <div className="bt-board-row" key={b.id}>

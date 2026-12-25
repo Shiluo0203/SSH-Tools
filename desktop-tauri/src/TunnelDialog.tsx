@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import CtxIcon from "./CtxIcon";
+import { useResizableColumns, ResizableTh, type ColSpec } from "./resizableColumns";
+
+const TUNNEL_COLUMNS_KEY = "sshtools.table.tunnels.v1";
+const TUNNEL_COLUMNS: ColSpec[] = [
+  { key: "local", defaultWidth: 88, min: 56 },
+  { key: "dest", defaultWidth: 250, min: 96 },
+  { key: "state", defaultWidth: 78, min: 62 },
+  { key: "ops", defaultWidth: 110, min: 88 },
+];
 
 type Def = { localPort: number; destHost: string; destPort: number };
 type Status = "idle" | "running" | "error";
@@ -42,6 +51,7 @@ export default function TunnelDialog({
   const [destHost, setDestHost] = useState("127.0.0.1");
   const [destPort, setDestPort] = useState("");
   const [busyKey, setBusyKey] = useState("");
+  const tunnelCols = useResizableColumns(TUNNEL_COLUMNS_KEY, TUNNEL_COLUMNS);
 
   // 已有转发可能在上次打开面板时启动，打开时同步一次状态
   useEffect(() => {
@@ -154,12 +164,12 @@ export default function TunnelDialog({
           只监听本机 <code>127.0.0.1</code>，流量经当前 SSH 连接转到远端，适合把机器人内部 Web / MQTT / 调试端口映射到本机。
         </div>
 
-        <div className="tn-list">
+        <div className="tn-list" style={tunnelCols.style}>
           <div className="tn-head">
-            <span>本地</span>
-            <span>远端目标</span>
-            <span>状态</span>
-            <span />
+            <ResizableTh cols={tunnelCols} index={0}>本地</ResizableTh>
+            <ResizableTh cols={tunnelCols} index={1}>远端目标</ResizableTh>
+            <ResizableTh cols={tunnelCols} index={2}>状态</ResizableTh>
+            <ResizableTh cols={tunnelCols} index={3}>操作</ResizableTh>
           </div>
           {rows.length === 0 && <div className="tn-empty">还没有转发规则，先在下面添加一条</div>}
           {rows.map((r) => (

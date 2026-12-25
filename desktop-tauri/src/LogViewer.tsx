@@ -6,7 +6,6 @@ import CtxIcon from "./CtxIcon";
 import { beginPaneResize, readStoredSize } from "./paneResize";
 
 const LOG_SIDE_WIDTH_KEY = "sshtools.layout.logSideWidth.v1";
-const LOG_COMPARE_RATIO_KEY = "sshtools.layout.logCompareRatio.v1";
 
 type Level = "ERROR" | "WARN" | "INFO" | "DEBUG" | "OTHER";
 
@@ -155,13 +154,11 @@ function LogPane({
   hostId,
   hostName,
   onToast,
-  toolbarExtra,
   style,
 }: {
   hostId: number;
   hostName: string;
   onToast: (text: string, ok?: boolean) => void;
-  toolbarExtra?: ReactNode;
   style?: CSSProperties;
 }) {
   const storeKey = `sshtools.logdir.v2.${hostId}`;
@@ -713,7 +710,6 @@ function LogPane({
           >
             {visible.length}/{content ? content.split(/\r?\n/).length : 0}
           </span>
-          {toolbarExtra}
         </div>
 
         {err && <div className="fp-tip err">{err}</div>}
@@ -769,115 +765,9 @@ export default function LogViewer({
   hostName: string;
   onToast: (text: string, ok?: boolean) => void;
 }) {
-  const [split, setSplit] = useState(false);
-  const [compareRatio, setCompareRatio] = useState(() =>
-    readStoredSize(LOG_COMPARE_RATIO_KEY, 50, 25, 75)
-  );
-  const shellRef = useRef<HTMLDivElement | null>(null);
-  const [hosts, setHosts] = useState<{ id: number; name: string }[]>([]);
-  const [secondHostId, setSecondHostId] = useState<number | null>(null);
-
-  function beginCompareResize(e: ReactPointerEvent<HTMLDivElement>) {
-    const shell = shellRef.current;
-    if (!shell) return;
-    const usable = Math.max(1, shell.getBoundingClientRect().width - 18);
-    const start = compareRatio;
-    let current = start;
-    beginPaneResize(
-      e,
-      "x",
-      (delta) => {
-        current = Math.max(25, Math.min(75, start + (delta / usable) * 100));
-        setCompareRatio(current);
-      },
-      () => {
-        try {
-          localStorage.setItem(LOG_COMPARE_RATIO_KEY, String(Math.round(current * 10) / 10));
-        } catch {
-          /* ignore */
-        }
-      }
-    );
-  }
-
-  function resetCompareRatio() {
-    setCompareRatio(50);
-    try {
-      localStorage.removeItem(LOG_COMPARE_RATIO_KEY);
-    } catch {
-      /* ignore */
-    }
-  }
-
-  useEffect(() => {
-    invoke<{ id: number; name: string }[]>("list_hosts")
-      .then((list) => setHosts(list.map((h) => ({ id: h.id, name: h.name }))))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    setSecondHostId(null);
-  }, [hostId]);
-
-  const secondId = secondHostId ?? hostId;
-  const secondName = hosts.find((h) => h.id === secondId)?.name ?? hostName;
-
   return (
-    <div ref={shellRef} className={"logv-shell" + (split ? " split" : "")}>
-      <LogPane
-        key={`a-${hostId}`}
-        hostId={hostId}
-        hostName={hostName}
-        onToast={onToast}
-        style={split ? { flex: `0 0 calc(${compareRatio}% - 3px)` } : undefined}
-        toolbarExtra={
-          <button
-            className={"logv-toggle" + (split ? " on" : "")}
-            title="并排对比另一份日志（可切换主机/日期/文件）"
-            onClick={() => setSplit((v) => !v)}
-          >
-            对比
-          </button>
-        }
-      />
-      {split && (
-        <>
-          <div
-            className="pane-resizer vertical logv-compare-resizer"
-            role="separator"
-            aria-orientation="vertical"
-            title="拖拽调整左右日志窗格宽度，双击恢复均分"
-            onPointerDown={beginCompareResize}
-            onDoubleClick={resetCompareRatio}
-          />
-          <LogPane
-            key={`b-${secondId}`}
-            hostId={secondId}
-            hostName={secondName}
-            onToast={onToast}
-            style={{ flex: "1 1 0" }}
-            toolbarExtra={
-              <div className="logv-compare-tools">
-                <select
-                  className="logv-select logv-host-pick"
-                  title="选择对比主机"
-                  value={secondId}
-                  onChange={(e) => setSecondHostId(Number(e.target.value))}
-                >
-                  {(hosts.length ? hosts : [{ id: hostId, name: hostName }]).map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.name}
-                    </option>
-                  ))}
-                </select>
-                <button className="logv-icon" title="关闭对比窗格" onClick={() => setSplit(false)}>
-                  ×
-                </button>
-              </div>
-            }
-          />
-        </>
-      )}
+    <div className="logv-shell">
+      <LogPane key={`a-${hostId}`} hostId={hostId} hostName={hostName} onToast={onToast} />
     </div>
   );
 }

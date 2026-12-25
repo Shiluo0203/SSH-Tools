@@ -5,8 +5,16 @@ import { listen } from "@tauri-apps/api/event";
 import type { MqttBroker, Session } from "./types";
 import { save } from "@tauri-apps/plugin-dialog";
 import { beginPaneResize, readStoredSize } from "./paneResize";
+import { useResizableColumns, ResizableTh, type ColSpec } from "./resizableColumns";
 
 const MQTT_DETAIL_HEIGHT_KEY = "sshtools.layout.mqttDetailHeight.v1";
+const MQTT_COLUMNS_KEY = "sshtools.table.mqtt.v1";
+const MQTT_COLUMNS: ColSpec[] = [
+  { key: "ts", defaultWidth: 92, min: 72 },
+  { key: "dir", defaultWidth: 40, min: 34 },
+  { key: "topic", defaultWidth: 200, min: 86 },
+  { key: "payload", defaultWidth: 420, min: 120 },
+];
 
 const PER_TOPIC_LIMIT = 500;
 const TOTAL_LIMIT = 1800;
@@ -105,6 +113,7 @@ export default function MqttView({
   onConnectionChange?: (connected: boolean) => void;
 }) {
   const [connected, setConnected] = useState(false);
+  const msgCols = useResizableColumns(MQTT_COLUMNS_KEY, MQTT_COLUMNS);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("未连接");
   const [subs, setSubs] = useState<string[]>(() => loadSubs(broker?.id));
@@ -727,12 +736,12 @@ export default function MqttView({
             )}
           </div>
 
-          <div className="mqtt-msgs">
+          <div className="mqtt-msgs" style={msgCols.style}>
             <div className="mqtt-msg-head">
-              <span>时间</span>
-              <span>方向</span>
-              <span>Topic</span>
-              <span>Payload</span>
+              <ResizableTh cols={msgCols} index={0}>时间</ResizableTh>
+              <ResizableTh cols={msgCols} index={1}>方向</ResizableTh>
+              <ResizableTh cols={msgCols} index={2}>Topic</ResizableTh>
+              <ResizableTh cols={msgCols} index={3}>Payload</ResizableTh>
             </div>
             {filtered.length === 0 && (
               <div className="fp-tip">{connected ? "等待消息…" : "未连接 Broker"}</div>

@@ -1550,10 +1550,12 @@ input[type="password"]::-ms-clear { display: none; }
 .fp-headrow,
 .fp-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 86px 138px 72px;
+  grid-template-columns: var(--tbl-cols, minmax(0, 1fr) 86px 138px 72px);
   align-items: center;
   column-gap: 6px;
 }
+.fp-table-wrap { flex: 1 1 auto; min-height: 0; overflow-x: auto; overflow-y: hidden; background: #fff; }
+.fp-table { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 100%; }
 .fp-headrow {
   height: 26px;
   padding: 0 10px;
@@ -1602,12 +1604,10 @@ input[type="password"]::-ms-clear { display: none; }
 }
 .fp-ico { color: #8a918f; display: inline-flex; flex-shrink: 0; }
 
-/* 双栏窄幅：牺牲权限列，把宽度让给文件名 */
-.dual .fp-row,
-.dual .fp-headrow { grid-template-columns: minmax(0, 1fr) 66px 112px; }
+/* 双栏窄幅：权限列隐藏，宽度由 compact 三列分配 */
 .dual .c-perm { display: none; }
 .fp-ico.dir { color: #8a6d3b; }
-.fp-list { flex: 1; min-height: 0; overflow: auto; background: #fff; }
+.fp-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; background: #fff; }
 .fp-list::-webkit-scrollbar { width: 10px; }
 .fp-list::-webkit-scrollbar-thumb { background: #e3e0da; border-radius: 5px; }
 .fp-tip { padding: 14px 16px; font-size: 12px; color: #8a918f; }
@@ -1801,7 +1801,6 @@ input[type="password"]::-ms-clear { display: none; }
   background: #fbfcfe;
 }
 .logv-side-resizer { align-self: stretch; }
-.logv-compare-resizer { align-self: stretch; }
 .logv-side-head { display: flex; gap: 4px; padding: 6px; border-bottom: 1px solid var(--border-soft); }
 .logv-dir {
   flex: 1;
@@ -2128,7 +2127,7 @@ input[type="password"]::-ms-clear { display: none; }
 .mqtt-msgs { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--border-soft); border-radius: 8px; }
 .mqtt-msg-head, .mqtt-msg-row {
   display: grid;
-  grid-template-columns: 92px 40px 200px minmax(0, 1fr);
+  grid-template-columns: var(--tbl-cols, 92px 40px 200px minmax(0, 1fr));
   gap: 8px;
   padding: 5px 8px;
   font-size: 11px;
@@ -2178,7 +2177,7 @@ input[type="password"]::-ms-clear { display: none; }
 .audit-head,
 .audit-row {
   display: grid;
-  grid-template-columns: 150px 96px 180px minmax(0, 1fr);
+  grid-template-columns: var(--tbl-cols, 150px 96px 200px minmax(0, 1fr));
   gap: 8px;
   padding: 5px 14px;
   font-size: 11.5px;
@@ -2192,14 +2191,13 @@ input[type="password"]::-ms-clear { display: none; }
   border-bottom: 1px solid var(--border-soft);
 }
 .audit-row { border-bottom: 1px solid #f6f8fb; color: #3a444d; }
-.audit-row .a-ts { font-family: "Cascadia Code", Consolas, monospace; color: #596168; }
+.audit-row .a-ts { font-family: "Cascadia Code", Consolas, monospace; color: #596168; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .audit-row .a-cat { color: #0b5f54; }
 .audit-row .a-target { font-family: "Cascadia Code", Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .audit-row .a-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 小屏时隐藏次要信息 */
 @media (max-width: 1180px) {
-  .fp-headrow, .fp-row { grid-template-columns: minmax(0, 1fr) 76px 118px 60px; }
   .conn-status .cs-item:nth-child(3) { display: none; }
 }
 /* ==========================================================================
@@ -3326,11 +3324,11 @@ body {
   border-radius: 4px;
   padding: 1px 4px;
 }
-.tn-list { margin: 10px 18px 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.tn-list { margin: 10px 18px 0; border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
 .tn-head,
 .tn-row {
   display: grid;
-  grid-template-columns: 88px minmax(0, 1fr) 66px 96px;
+  grid-template-columns: var(--tbl-cols, 88px minmax(0, 1fr) 66px 96px);
   align-items: center;
   gap: 10px;
   padding: 7px 10px;
@@ -3799,6 +3797,47 @@ body {
 .col-resizer:hover::before { left: 1.5px; width: 2px; background: #7fbfae; }
 
 /* ---------- 通用可拖拽分栏手柄 ---------- */
+/* ---------- 可拉伸表格表头 ---------- */
+.tbl-th {
+  position: relative;
+  align-self: stretch;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.col-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 7px;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.col-resize-handle::after {
+  content: "";
+  width: 1px;
+  height: 58%;
+  background: #e2e1de;
+  transition: background .12s, width .12s;
+}
+.tbl-th:hover > .col-resize-handle::after,
+.col-resize-handle:hover::after,
+.col-resize-handle.dragging::after {
+  width: 2px;
+  border-radius: 1px;
+  background: #0f7c6e;
+}
+
 .pane-resizer {
   position: relative;
   flex: 0 0 6px;
@@ -4586,7 +4625,7 @@ body.row-resizing * { cursor: row-resize !important; user-select: none !importan
 .bt-board-table { border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
 .bt-board-row {
   display: grid;
-  grid-template-columns: 48px 1.15fr 1fr 0.9fr 1.3fr 56px 0.8fr 1fr 24px;
+  grid-template-columns: var(--tbl-cols, 48px 1.15fr 1fr 0.9fr 1.3fr 56px 0.8fr 1fr 24px);
   gap: 5px;
   align-items: center;
   min-width: 760px;
@@ -4657,9 +4696,7 @@ body.row-resizing * { cursor: row-resize !important; user-select: none !importan
 
 /* ===== v0.3.53 日志增强：双窗格 / JSON 展开 / 新日志胶囊 / Minimap ===== */
 .logv-shell { flex: 1; min-height: 0; display: flex; min-width: 0; }
-.logv-shell.split { gap: 0; padding: 6px; background: #f4f2ee; }
-.logv-shell.split > .logv { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.logv-shell:not(.split) > .logv { flex: 1; min-height: 0; }
+.logv-shell > .logv { flex: 1; min-height: 0; }
 .logv-body-wrap { flex: 1; min-height: 0; display: flex; position: relative; }
 .logv-body-wrap > .logv-body { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 8px 8px 32px; }
 .log-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -4689,14 +4726,7 @@ body.row-resizing * { cursor: row-resize !important; user-select: none !importan
 .logv-minimap i.err { background: #e05a4f; }
 .logv-minimap i.warn { background: #e0a12f; }
 .logv-minimap i.match { background: #2f9e8f; }
-.logv-compare-tools { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
-.logv-host-pick { width: 78px; }
 .logv-toolbar { flex-wrap: wrap; row-gap: 3px; }
-@media (max-width: 980px) {
-  .logv-shell.split { flex-direction: column; }
-  .logv-shell.split > .logv { flex: 1 1 0 !important; }
-  .logv-compare-resizer { display: none; }
-}
 
 /* ===== v0.3.53 MQTT 抗洪峰增强 ===== */
 .mqtt-msg-bar { flex-wrap: wrap; row-gap: 4px; }

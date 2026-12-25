@@ -124,6 +124,7 @@ export default function DualPane({
           reloadKey={localReload}
           onToast={onToast}
           title="本地文件"
+          compact
         />
         <FilePane
           mode="remote"
@@ -134,6 +135,7 @@ export default function DualPane({
           reloadKey={remoteReload}
           onToast={onToast}
           title="远程文件"
+          compact
         />
       </div>
 

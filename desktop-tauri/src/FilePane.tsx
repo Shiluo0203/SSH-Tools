@@ -8,6 +8,7 @@ import PathBookmarks from "./PathBookmarks";
 import CtxIcon from "./CtxIcon";
 import ConfirmDialog from "./ConfirmDialog";
 import InputDialog from "./InputDialog";
+import { useResizableColumns, ResizableTh, type ColSpec } from "./resizableColumns";
 
 const IcFolder = ({ open }: { open?: boolean }) => (
   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -68,6 +69,21 @@ const IcTrash = () => (
 
 const isLogLike = (path: string) => isLogLikePath(path);
 
+const FILE_COLS_LOCAL: ColSpec[] = [
+  { key: "name", defaultWidth: 300, min: 110 },
+  { key: "size", defaultWidth: 86, min: 60 },
+  { key: "time", defaultWidth: 138, min: 96 },
+];
+const FILE_COLS_REMOTE: ColSpec[] = [
+  ...FILE_COLS_LOCAL,
+  { key: "perm", defaultWidth: 72, min: 54 },
+];
+const FILE_COLS_COMPACT: ColSpec[] = [
+  { key: "name", defaultWidth: 230, min: 100 },
+  { key: "size", defaultWidth: 68, min: 54 },
+  { key: "time", defaultWidth: 112, min: 88 },
+];
+
 interface Props {
   mode: "local" | "remote";
   hostId?: number;
@@ -78,6 +94,7 @@ interface Props {
   onToast: (text: string, ok?: boolean) => void;
   title?: string;
   extraHeader?: React.ReactNode;
+  compact?: boolean;
   onEntryContextMenu?: (e: React.MouseEvent, entry: FsEntry) => void;
   onBlankContextMenu?: (e: React.MouseEvent) => void;
   onEntryDragStart?: (e: React.DragEvent, entry: FsEntry) => void;
@@ -97,6 +114,7 @@ export default function FilePane({
   onToast,
   title,
   extraHeader,
+  compact = false,
   onEntryContextMenu,
   onBlankContextMenu,
   onEntryDragStart,
@@ -121,6 +139,11 @@ export default function FilePane({
     | null
   >(null);
   const reqRef = useRef(0);
+  const showPerm = mode === "remote" && !compact;
+  const fileCols = useResizableColumns(
+    `sshtools.table.files.${mode}.${compact ? "compact" : "full"}.v1`,
+    compact ? FILE_COLS_COMPACT : showPerm ? FILE_COLS_REMOTE : FILE_COLS_LOCAL
+  );
 
   useEffect(() => setPathInput(path), [path]);
 
@@ -374,15 +397,17 @@ export default function FilePane({
         </div>
       </div>
 
-      <div className="fp-headrow">
-        <span className="c-name">名称</span>
-        <span className="c-size">大小</span>
-        <span className="c-time">修改时间</span>
-        {mode === "remote" && <span className="c-perm">权限</span>}
-      </div>
+      <div className="fp-table-wrap">
+        <div className="fp-table" style={fileCols.style}>
+          <div className="fp-headrow">
+            <ResizableTh cols={fileCols} index={0} className="c-name">名称</ResizableTh>
+            <ResizableTh cols={fileCols} index={1} className="c-size">大小</ResizableTh>
+            <ResizableTh cols={fileCols} index={2} className="c-time">修改时间</ResizableTh>
+            {showPerm && <ResizableTh cols={fileCols} index={3} className="c-perm">权限</ResizableTh>}
+          </div>
 
-      <div
-        className="fp-list"
+          <div
+            className="fp-list"
         onContextMenu={(e) => {
           const target = e.target as HTMLElement;
           if (target.closest(".fp-row")) return;
@@ -469,9 +494,11 @@ export default function FilePane({
               </span>
               <span className="c-size">{sizeLabel(e)}</span>
               <span className="c-time">{formatTime(e.mtime)}</span>
-              {mode === "remote" && <span className="c-perm">{e.perms}</span>}
+              {showPerm && <span className="c-perm">{e.perms}</span>}
             </div>
           ))}
+          </div>
+        </div>
       </div>
 
       <div className="fp-foot">

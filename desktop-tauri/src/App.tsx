@@ -20,12 +20,20 @@ import { APP_VERSION } from "./version";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { cleanConnectError } from "./connectError";
 import { beginPaneResize, readStoredSize } from "./paneResize";
+import { useResizableColumns, ResizableTh, type ColSpec } from "./resizableColumns";
 import type { AuditRow, Host, Group, MqttBroker, Session } from "./types";
 
 const TREE_WIDTH_KEY = "sshtools.layout.treeWidth.v1";
 const TREE_MIN = 190;
 const TREE_MAX = 420;
 const SPLIT_RATIO_KEY = "sshtools.layout.splitRatio.v1";
+const AUDIT_COLUMNS_KEY = "sshtools.table.audit.v1";
+const AUDIT_COLUMNS: ColSpec[] = [
+  { key: "ts", defaultWidth: 160, min: 148 },
+  { key: "cat", defaultWidth: 92, min: 64 },
+  { key: "target", defaultWidth: 200, min: 86 },
+  { key: "msg", defaultWidth: 286, min: 96 },
+];
 const AUDIT_LABELS: Record<string, string> = {
   connect: "终端连接",
   disconnect: "终端断开",
@@ -358,6 +366,7 @@ export default function App() {
   const [expandedGroups, setExpandedGroups] = useState<Set<number>>(new Set());
   const [auditOpen, setAuditOpen] = useState(false);
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
+  const auditCols = useResizableColumns(AUDIT_COLUMNS_KEY, AUDIT_COLUMNS);
   const [auditLoading, setAuditLoading] = useState(false);
   const [boardTplOpen, setBoardTplOpen] = useState(false);
   const [boardTplHostId, setBoardTplHostId] = useState<number | null>(null);
@@ -2770,7 +2779,7 @@ export default function App() {
             <div className="audit-note">
               记录本机的主机/分组/Broker 修改、终端连接与断开、路由切换和端口转发等操作，仅保存在本机数据库。
             </div>
-            <div className="dlg-body audit-body">
+            <div className="dlg-body audit-body" style={auditCols.style}>
               {auditLoading ? (
                 <div className="fp-tip">读取中…</div>
               ) : auditRows.length === 0 ? (
@@ -2778,17 +2787,17 @@ export default function App() {
               ) : (
                 <>
                   <div className="audit-head">
-                    <span>时间</span>
-                    <span>类别</span>
-                    <span>目标</span>
-                    <span>内容</span>
+                    <ResizableTh cols={auditCols} index={0}>时间</ResizableTh>
+                    <ResizableTh cols={auditCols} index={1}>类别</ResizableTh>
+                    <ResizableTh cols={auditCols} index={2}>目标</ResizableTh>
+                    <ResizableTh cols={auditCols} index={3}>内容</ResizableTh>
                   </div>
                   {auditRows.map((r) => (
                     <div className="audit-row" key={r.id}>
                       <span className="a-ts">{r.ts}</span>
                       <span className="a-cat" title={r.category}>{AUDIT_LABELS[r.category] ?? r.category}</span>
-                      <span className="a-target">{r.target}</span>
-                      <span className="a-msg">{r.message}</span>
+                      <span className="a-target" title={r.target}>{r.target}</span>
+                      <span className="a-msg" title={r.message}>{r.message}</span>
                     </div>
                   ))}
                 </>
