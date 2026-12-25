@@ -6,8 +6,10 @@ import FilePane from "./FilePane";
 import EditorPanel, { type EditorTarget } from "./EditorPanel";
 import PointCloudViewer, { type CloudTarget } from "./PointCloudViewer";
 import ImageViewer, { type ImageTarget } from "./ImageViewer";
+import DocumentViewer, { type DocumentTarget } from "./DocumentViewer";
 import { isPointCloudPath } from "./pointcloud";
 import { isImagePath, isSvgPath } from "./image";
+import { isDocumentPath } from "./document";
 import {
   FsEntry,
   downloadBaseDir,
@@ -51,6 +53,7 @@ export default function SftpView({
   const [editing, setEditing] = useState<EditorTarget | null>(null);
   const [cloudTarget, setCloudTarget] = useState<CloudTarget | null>(null);
   const [imageTarget, setImageTarget] = useState<ImageTarget | null>(null);
+  const [docTarget, setDocTarget] = useState<DocumentTarget | null>(null);
   const [editorDirty, setEditorDirty] = useState(false);
   const [osDrag, setOsDrag] = useState(false);
   const [, setBusy] = useState(false);
@@ -483,6 +486,7 @@ export default function SftpView({
     }
     setCloudTarget(null);
     setImageTarget(null);
+    setDocTarget(null);
     setEditing({
       mode,
       hostId: mode === "remote" ? hostId : undefined,
@@ -499,6 +503,7 @@ export default function SftpView({
     setEditing(null);
     setEditorDirty(false);
     setImageTarget(null);
+    setDocTarget(null);
     setCloudTarget({
       mode,
       hostId: mode === "remote" ? hostId : undefined,
@@ -515,7 +520,25 @@ export default function SftpView({
     setEditing(null);
     setEditorDirty(false);
     setCloudTarget(null);
+    setDocTarget(null);
     setImageTarget({
+      mode,
+      hostId: mode === "remote" ? hostId : undefined,
+      path: entry.path,
+      name: entry.name,
+    });
+  }
+
+  function openDocument(mode: "local" | "remote", entry: FsEntry) {
+    if (editing && editorDirty) {
+      onToast("请先保存或关闭当前编辑器", false);
+      return;
+    }
+    setEditing(null);
+    setEditorDirty(false);
+    setCloudTarget(null);
+    setImageTarget(null);
+    setDocTarget({
       mode,
       hostId: mode === "remote" ? hostId : undefined,
       path: entry.path,
@@ -539,12 +562,13 @@ export default function SftpView({
             onEditFile={openEditor}
             onPreviewCloud={openPointCloud}
             onPreviewImage={openImage}
+            onPreviewDoc={openDocument}
             onEntryContextMenu={(e, entry) => {
               e.preventDefault();
               e.stopPropagation();
               setMenu({
                 x: Math.min(e.clientX, window.innerWidth - 220),
-                y: Math.min(e.clientY, window.innerHeight - 230),
+                y: Math.min(e.clientY, window.innerHeight - 300),
                 entry,
               });
             }}
@@ -608,6 +632,12 @@ export default function SftpView({
           <ImageViewer
             target={imageTarget}
             onClose={() => setImageTarget(null)}
+          />
+        )}
+        {docTarget && (
+          <DocumentViewer
+            target={docTarget}
+            onClose={() => setDocTarget(null)}
           />
         )}
       </div>
@@ -699,7 +729,19 @@ export default function SftpView({
                   <span className="ctx-icon"><CtxIcon name="eye" /></span>图片预览
                 </div>
               )}
-              {!isLogLikePath(menu.entry.path) && !isPointCloudPath(menu.entry.path) && (!isImagePath(menu.entry.path) || isSvgPath(menu.entry.path)) && (
+              {isDocumentPath(menu.entry.path) && (
+                <div
+                  className="ctx-item"
+                  onClick={() => {
+                    const entry = menu.entry!;
+                    setMenu(null);
+                    openDocument("remote", entry);
+                  }}
+                >
+                  <span className="ctx-icon"><CtxIcon name="eye" /></span>文档预览
+                </div>
+              )}
+              {!isLogLikePath(menu.entry.path) && !isPointCloudPath(menu.entry.path) && !isDocumentPath(menu.entry.path) && (!isImagePath(menu.entry.path) || isSvgPath(menu.entry.path)) && (
                 <div
                   className="ctx-item"
                   onClick={() => {

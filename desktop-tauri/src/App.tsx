@@ -15,6 +15,8 @@ import ConfirmDialog from "./ConfirmDialog";
 import InputDialog from "./InputDialog";
 import BoardTemplateDialog from "./BoardTemplateDialog";
 import TopologyDialog from "./TopologyDialog";
+import SettingsDialog, { type SettingsTab } from "./SettingsDialog";
+import { APP_VERSION } from "./version";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { cleanConnectError } from "./connectError";
 import type { AuditRow, Host, Group, MqttBroker, Session } from "./types";
@@ -202,7 +204,8 @@ export default function App() {
   // 每个会话的重连信号：自增后 TerminalView 会清屏并在同一 sessionId 上重新握手
   const [reconnects, setReconnects] = useState<Record<string, number>>({});
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [aboutOpen, setAboutOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("about");
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<{
     currentVersion: string;
@@ -746,9 +749,9 @@ export default function App() {
           setShortcutsOpen(false);
           return;
         }
-        if (aboutOpen) {
+        if (settingsOpen) {
           e.preventDefault();
-          setAboutOpen(false);
+          setSettingsOpen(false);
           return;
         }
         if (deviceOpen) {
@@ -770,7 +773,7 @@ export default function App() {
       if (mod && !e.shiftKey && key === "k") {
         e.preventDefault();
         setShortcutsOpen(false);
-        setAboutOpen(false);
+        setSettingsOpen(false);
         setPaletteOpen(true);
         setPaletteQuery("");
         setPaletteSel(0);
@@ -801,7 +804,7 @@ export default function App() {
         }
         return;
       }
-      if (paletteOpen || shortcutsOpen || aboutOpen) return;
+      if (paletteOpen || shortcutsOpen || settingsOpen) return;
       if (inField) return;
 
       if (mod && e.shiftKey && key === "f") {
@@ -871,7 +874,7 @@ export default function App() {
     }
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [sessions, activeSession, paletteOpen, shortcutsOpen, aboutOpen, pickerOpen, contextMenu, deviceOpen, tunnelFor]);
+  }, [sessions, activeSession, paletteOpen, shortcutsOpen, settingsOpen, pickerOpen, contextMenu, deviceOpen, tunnelFor]);
 
   // --- 过滤 ---
   const ft = keyword.trim().toLowerCase();
@@ -1432,11 +1435,11 @@ export default function App() {
       run: () => setShortcutsOpen(true),
     });
     items.push({
-      label: "关于 SSH Tools",
+      label: "打开设置",
       category: "工具",
-      hint: "版本信息",
-      icon: "info",
-      run: () => setAboutOpen(true),
+      hint: "关于 · 更新 · 配置与数据",
+      icon: "settings",
+      run: () => setSettingsOpen(true),
     });
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1873,11 +1876,14 @@ export default function App() {
                 <path d="M5 8.2h1.6l1.1-2.2 1.6 4 1.1-1.8H13" />
               </svg>
             </button>
-            <button className="icon-btn" title="关于" onClick={() => setAboutOpen(true)}>
-              <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                <circle cx="9" cy="9" r="6.4" />
-                <line x1="9" y1="8" x2="9" y2="12.4" />
-                <circle cx="9" cy="5.6" r=".9" />
+            <button
+              className={"icon-btn" + (settingsOpen ? " active" : "")}
+              title="设置"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <svg viewBox="0 0 18 18" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="9" cy="9" r="2.3" />
+                <path d="M14.7 11.1a1.3 1.3 0 00.26 1.43l.05.05a1.55 1.55 0 11-2.2 2.2l-.04-.05a1.3 1.3 0 00-1.44-.26 1.3 1.3 0 00-.79 1.2v.13a1.55 1.55 0 11-3.1 0v-.08a1.3 1.3 0 00-.85-1.2 1.3 1.3 0 00-1.44.26l-.04.05a1.55 1.55 0 11-2.2-2.2l.05-.05a1.3 1.3 0 00.26-1.43 1.3 1.3 0 00-1.2-.79h-.12a1.55 1.55 0 110-3.1h.08a1.3 1.3 0 001.2-.85 1.3 1.3 0 00-.26-1.43l-.05-.05a1.55 1.55 0 112.2-2.2l.05.05a1.3 1.3 0 001.43.26h.06a1.3 1.3 0 00.79-1.2v-.12a1.55 1.55 0 113.1 0v.08a1.3 1.3 0 00.79 1.2 1.3 1.3 0 001.44-.26l.04-.05a1.55 1.55 0 112.2 2.2l-.05.05a1.3 1.3 0 00-.26 1.43v.06a1.3 1.3 0 001.2.79h.12a1.55 1.55 0 110 3.1h-.08a1.3 1.3 0 00-1.2.79z" />
               </svg>
             </button>
           </div>
@@ -2020,7 +2026,7 @@ export default function App() {
           </span>
           <span className="sb-spacer" />
           <span className="sb-item sb-muted">Ctrl+K 快速切换</span>
-          <span className="sb-item sb-muted">v0.3.53</span>
+          <span className="sb-item sb-muted">v{APP_VERSION}</span>
         </footer>
       </section>
 
@@ -2777,143 +2783,31 @@ export default function App() {
         </div>
       )}
 
-      {/* ===== 关于 ===== */}
-      {aboutOpen && (
-        <div className="dlg-mask" onClick={() => setAboutOpen(false)}>
-          <div className="dlg about-dlg" onClick={(e) => e.stopPropagation()}>
-            <div className="about-brand">
-              <div className="about-mark">
-                <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="4.5" width="18" height="15" rx="3" />
-                  <polyline points="7.5,10 10,12.5 7.5,15" />
-                  <line x1="12.5" y1="15" x2="16.5" y2="15" />
-                </svg>
-              </div>
-              <div>
-                <div className="about-name">SSH Tools</div>
-                <div className="about-sub">Tauri 2 · 桌面版 v0.3.53</div>
-              </div>
-            </div>
-            <div className="about-body">
-              <div className="about-row">
-                <span>能力</span>
-                <span>SSH 终端 · 语义高亮 · 多级跳板 · 端口转发 · SFTP 文件 · 内置编辑器 · 压缩日志预览 · 3D 点云预览 · 图片预览 · MQTT 调试</span>
-              </div>
-              <div className="about-row">
-                <span>技术栈</span>
-                <span>Rust（russh / russh-sftp / rumqttc）+ React + xterm.js + CodeMirror 6</span>
-              </div>
-              <div className="about-row">
-                <span>本地数据</span>
-                <span>主机、分组、Broker、目录书签与审计记录保存在本机 SQLite</span>
-              </div>
-              <div className="about-update">
-                <div className="about-update-head">
-                  <div>
-                    <div className="about-update-title">GitHub 直连更新</div>
-                    <div className="about-update-sub">从 GitHub 最新 Release 获取安装包</div>
-                  </div>
-                  <button
-                    className="btn-ghost about-update-check"
-                    disabled={updateChecking || updateDownloading}
-                    onClick={() => void checkGithubUpdate()}
-                  >
-                    {updateChecking ? "检查中…" : "检查更新"}
-                  </button>
-                </div>
-                {updateError && <div className="about-update-msg err">{updateError}</div>}
-                {updateInfo && (
-                  <div className="about-update-card">
-                    <div className="about-update-line">
-                      <b>
-                        {updateInfo.hasUpdate
-                          ? `发现新版本 v${updateInfo.latestVersion}`
-                          : `已是最新版本 v${updateInfo.currentVersion}`}
-                      </b>
-                      {updateInfo.hasUpdate && (
-                        <span className="about-update-cur">当前 v{updateInfo.currentVersion}</span>
-                      )}
-                    </div>
-                    {updateInfo.hasUpdate && (
-                      <>
-                        <div className="about-update-notes">
-                          {updateInfo.releaseNotes || "该版本未填写更新说明。"}
-                        </div>
-                        <div className="about-update-meta">
-                          {updateInfo.asset
-                            ? `${updateInfo.asset.name}${updateInfo.asset.size > 0 ? ` · ${(updateInfo.asset.size / 1024 / 1024).toFixed(1)} MB` : ""}`
-                            : `当前平台（${updateInfo.platform}）没有找到可下载的安装包`}
-                        </div>
-                        <div className="about-update-actions">
-                          {!updatePath ? (
-                            <button
-                              className="btn-primary"
-                              disabled={updateDownloading || !updateInfo.asset}
-                              onClick={() => void downloadGithubUpdate()}
-                            >
-                              {updateDownloading ? "正在下载更新包…" : "下载更新包"}
-                            </button>
-                          ) : (
-                            <button
-                              className="btn-primary"
-                              disabled={updateApplying}
-                              onClick={() => void applyGithubUpdate()}
-                            >
-                              {updateApplying
-                                ? "正在启动…"
-                                : updateInfo.platform === "windows"
-                                  ? "立即更新并重启"
-                                  : "打开安装器"}
-                            </button>
-                          )}
-                          <button
-                            className="btn-ghost"
-                            onClick={() => void openReleasePage(updateInfo.htmlUrl)}
-                          >
-                            查看 Release 页面
-                          </button>
-                        </div>
-                      </>
-                    )}
-                    {!updateInfo.hasUpdate && (
-                      <div className="about-update-actions">
-                        <button
-                          className="btn-ghost"
-                          onClick={() => void openReleasePage(updateInfo.htmlUrl)}
-                        >
-                          查看 Release 页面
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-                {updateStatus && <div className="about-update-msg ok">{updateStatus}</div>}
-              </div>
-              <div className="about-bundle">
-                <div>
-                  <div className="about-update-title">团队配置包</div>
-                  <div className="about-update-sub">共享主机、分组、路由与指令片段；导出自动剥离密码和私钥</div>
-                </div>
-                <div className="about-bundle-actions">
-                  <button className="btn-ghost" onClick={() => void exportConfigBundle()}>
-                    导出
-                  </button>
-                  <button className="btn-ghost" onClick={() => void importConfigBundle()}>
-                    导入
-                  </button>
-                </div>
-              </div>
-              <div className="about-tip">
-                快捷键随时按 <kbd>Ctrl+/</kbd> 查看；编辑器内 <kbd>Ctrl+S</kbd> 保存，压缩日志会自动解压或列出归档内容。
-              </div>
-            </div>
-            <div className="dlg-foot">
-              <button className="btn-primary" onClick={() => setAboutOpen(false)}>
-                关闭
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* ===== 设置 ===== */}
+      {settingsOpen && (
+        <SettingsDialog
+          tab={settingsTab}
+          onTabChange={setSettingsTab}
+          onClose={() => setSettingsOpen(false)}
+          updateChecking={updateChecking}
+          updateDownloading={updateDownloading}
+          updateApplying={updateApplying}
+          updateInfo={updateInfo}
+          updateError={updateError}
+          updateStatus={updateStatus}
+          updatePath={updatePath}
+          onCheckUpdate={() => void checkGithubUpdate()}
+          onDownloadUpdate={() => void downloadGithubUpdate()}
+          onApplyUpdate={() => void applyGithubUpdate()}
+          onOpenRelease={(url) => void openReleasePage(url)}
+          onExportBundle={() => void exportConfigBundle()}
+          onImportBundle={() => void importConfigBundle()}
+          onOpenShortcuts={() => {
+            setSettingsOpen(false);
+            setShortcutsOpen(true);
+          }}
+          onToast={showToast}
+        />
       )}
 
       {confirmDialog && (
@@ -2988,7 +2882,7 @@ function StartPage({
             <div className="start-logo"><BrandLogo size={48} /></div>
             <div className="start-brand-text">
               <h1 className="start-title">SSH Tools</h1>
-              <p className="start-sub">Tauri 2 · 桌面版 v0.3.53</p>
+              <p className="start-sub">Tauri 2 · 桌面版 v{APP_VERSION}</p>
             </div>
           </div>
           <div className="start-actions">

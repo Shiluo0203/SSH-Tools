@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { FsEntry, formatSize, formatTime, isLogLikePath, parentLocal, parentRemote } from "./FsTypes";
 import { isPointCloudPath } from "./pointcloud";
 import { isImagePath, isSvgPath } from "./image";
+import { isDocumentPath } from "./document";
 import PathBookmarks from "./PathBookmarks";
 import CtxIcon from "./CtxIcon";
 import ConfirmDialog from "./ConfirmDialog";
@@ -83,6 +84,7 @@ interface Props {
   onEditFile?: (mode: "local" | "remote", entry: FsEntry) => void;
   onPreviewCloud?: (mode: "local" | "remote", entry: FsEntry) => void;
   onPreviewImage?: (mode: "local" | "remote", entry: FsEntry) => void;
+  onPreviewDoc?: (mode: "local" | "remote", entry: FsEntry) => void;
 }
 
 export default function FilePane({
@@ -101,6 +103,7 @@ export default function FilePane({
   onEditFile,
   onPreviewCloud,
   onPreviewImage,
+  onPreviewDoc,
 }: Props) {
   const [entries, setEntries] = useState<FsEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -237,6 +240,12 @@ export default function FilePane({
       setSelected(new Set([entry.path]));
       onSelection([entry]);
       onPreviewImage(mode, entry);
+      return;
+    }
+    if (onPreviewDoc && isDocumentPath(entry.path)) {
+      setSelected(new Set([entry.path]));
+      onSelection([entry]);
+      onPreviewDoc(mode, entry);
       return;
     }
     // 文件：双击 = 同名单选中，方便直接点上传/下载
@@ -431,7 +440,20 @@ export default function FilePane({
                     <CtxIcon name="eye" />
                   </button>
                 )}
-                {!e.isDir && onEditFile && !isLogLike(e.path) && !isPointCloudPath(e.path) && (!isImagePath(e.path) || isSvgPath(e.path)) && (
+                {!e.isDir && onPreviewDoc && isDocumentPath(e.path) && (
+                  <button
+                    className="fp-row-edit fp-row-doc"
+                    title="文档预览（PDF / Word / Excel / PPT）"
+                    onClick={(ev) => {
+                      ev.preventDefault();
+                      ev.stopPropagation();
+                      onPreviewDoc(mode, e);
+                    }}
+                  >
+                    <CtxIcon name="file" />
+                  </button>
+                )}
+                {!e.isDir && onEditFile && !isLogLike(e.path) && !isPointCloudPath(e.path) && !isDocumentPath(e.path) && (!isImagePath(e.path) || isSvgPath(e.path)) && (
                   <button
                     className="fp-row-edit"
                     title="在编辑器中编辑"

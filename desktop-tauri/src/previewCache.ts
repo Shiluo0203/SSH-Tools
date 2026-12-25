@@ -109,6 +109,25 @@ export async function previewCachePut(key: string, bytes: Uint8Array): Promise<v
   }
 }
 
+export interface PreviewCacheStats {
+  count: number;
+  bytes: number;
+}
+
+export async function previewCacheStats(): Promise<PreviewCacheStats> {
+  try {
+    const db = await openDb();
+    const tx = db.transaction(STORE, "readonly");
+    const all = (await reqToPromise(tx.objectStore(STORE).getAll())) as CacheRecord[];
+    db.close();
+    let bytes = 0;
+    for (const rec of all) bytes += rec.size || 0;
+    return { count: all.length, bytes };
+  } catch {
+    return { count: 0, bytes: 0 };
+  }
+}
+
 export async function previewCacheClear(): Promise<void> {
   try {
     const db = await openDb();

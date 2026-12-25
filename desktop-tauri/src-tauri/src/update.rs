@@ -2,8 +2,28 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 
 use serde::Serialize;
+
+/// Windows 下以 GUI 子系统启动时，调用 curl / cmd 等控制台程序会弹出黑色终端窗口。
+/// 统一通过该辅助函数创建子进程并在 Windows 上附加 CREATE_NO_WINDOW。
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new(program);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
+}
 
 const API_LATEST: &str = "https://api.github.com/repos/Shiluo0203/SSH-Tools/releases/latest";
 const ATOM_LATEST: &str = "https://github.com/Shiluo0203/SSH-Tools/releases.atom";
@@ -75,7 +95,7 @@ fn friendly_curl_error(stderr: &str, fallback: &str) -> String {
 }
 
 fn run_curl(args: &[String]) -> Result<Vec<u8>, String> {
-    let output = Command::new("curl")
+    let output = quiet_command("curl")
         .args(args)
         .output()
         .map_err(|e| format!("调用系统 curl 失败：{e}"))?;
@@ -430,14 +450,14 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        Command::new("cmd")
+        quiet_command("cmd")
             .args(["/C", "start", "", &url])
             .spawn()
             .map_err(|e| format!("打开浏览器失败：{e}"))?;
     }
     #[cfg(target_os = "linux")]
     {
-        Command::new("xdg-open")
+        quiet_command("xdg-open")
             .arg(&url)
             .spawn()
             .map_err(|e| format!("打开浏览器失败：{e}"))?;
@@ -466,7 +486,7 @@ pub async fn apply_update(app: tauri::AppHandle, path: String) -> Result<String,
     }
     #[cfg(target_os = "windows")]
     {
-        Command::new(&canonical_file)
+        quiet_command(&canonical_file)
             .spawn()
             .map_err(|e| format!("启动新版本失败：{e}"))?;
         // 让新版本进程拉起来后关闭当前实例
@@ -477,7 +497,7 @@ pub async fn apply_update(app: tauri::AppHandle, path: String) -> Result<String,
     #[cfg(target_os = "linux")]
     {
         // .deb 需要管理员权限，调用系统安装器处理
-        Command::new("xdg-open")
+        quiet_command("xdg-open")
             .arg(&canonical_file)
             .spawn()
             .map_err(|e| format!("打开 deb 安装器失败：{e}"))?;
