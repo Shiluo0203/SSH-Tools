@@ -1791,7 +1791,7 @@ input[type="password"]::-ms-clear { display: none; }
 .transfer-state.warn { color: #b45309; }
 
 /* ---------- 日志查看器 ---------- */
-.logv { flex: 1; min-height: 0; display: flex; background: #fff; }
+.logv { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; background: #fff; overflow: hidden; }
 .logv-side {
   width: 208px;
   flex-shrink: 0;
@@ -1832,9 +1832,10 @@ input[type="password"]::-ms-clear { display: none; }
 .logv-fsize { font-size: 10px; color: #8a918f; font-family: "Cascadia Code", Consolas, monospace; }
 .logv-side-foot { padding: 6px 8px; font-size: 10px; color: #8a918f; border-top: 1px solid var(--border-soft); }
 
-.logv-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.logv-main { flex: 1 1 0; width: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .logv-toolbar {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 5px;
   min-height: 36px;
@@ -4695,10 +4696,10 @@ body.row-resizing * { cursor: row-resize !important; user-select: none !importan
 .board-foot-tip { margin-right: auto; color: #8a918f; font-size: 11px; }
 
 /* ===== v0.3.53 日志增强：双窗格 / JSON 展开 / 新日志胶囊 / Minimap ===== */
-.logv-shell { flex: 1; min-height: 0; display: flex; min-width: 0; }
-.logv-shell > .logv { flex: 1; min-height: 0; }
-.logv-body-wrap { flex: 1; min-height: 0; display: flex; position: relative; }
-.logv-body-wrap > .logv-body { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 8px 8px 32px; }
+.logv-shell { flex: 1; min-height: 0; display: flex; min-width: 0; width: 100%; overflow: hidden; }
+.logv-shell > .logv { flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; }
+.logv-body-wrap { flex: 1 1 auto; min-width: 0; width: 100%; min-height: 0; display: flex; position: relative; overflow: hidden; }
+.logv-body-wrap > .logv-body { flex: 1 1 0; width: 0; min-width: 0; max-width: 100%; min-height: 0; overflow: auto; padding: 8px 8px 32px; }
 .log-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .log-json-btn {
   margin-left: 8px; padding: 0 6px; height: 17px; line-height: 16px;
@@ -4726,7 +4727,7 @@ body.row-resizing * { cursor: row-resize !important; user-select: none !importan
 .logv-minimap i.err { background: #e05a4f; }
 .logv-minimap i.warn { background: #e0a12f; }
 .logv-minimap i.match { background: #2f9e8f; }
-.logv-toolbar { flex-wrap: wrap; row-gap: 3px; }
+.logv-toolbar { flex-wrap: wrap; row-gap: 3px; min-width: 0; max-width: 100%; }
 
 /* ===== v0.3.53 MQTT 抗洪峰增强 ===== */
 .mqtt-msg-bar { flex-wrap: wrap; row-gap: 4px; }

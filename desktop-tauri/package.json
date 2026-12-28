@@ -1,7 +1,7 @@
 {
   "name": "sshtools-desktop",
   "private": true,
-  "version": "0.3.57",
+  "version": "0.3.58",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -52,3 +52,4 @@
     "vite": "^5.4.11"
   }
 }
+

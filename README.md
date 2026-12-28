@@ -6,20 +6,20 @@ SSH Tools 是一个基于 **Tauri 2 + React + Rust** 的桌面 SSH / SFTP / MQTT
 
 ## 当前版本
 
-- 版本：`0.3.57`
-- Windows：`release/SSHTools-0.3.57.exe`
-- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.57-amd64.deb`
+- 版本：`0.3.58`
+- Windows：`release/SSHTools-0.3.58.exe`
+- Ubuntu 22.04+ x86_64（amd64）：`linux/SSHTools-0.3.58-amd64.deb`
 
 ## 安装
 
 ### Windows
 
-直接运行 `release/SSHTools-0.3.57.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
+直接运行 `release/SSHTools-0.3.58.exe`。需要系统已安装 WebView2 Runtime（Windows 10/11 通常已自带）。
 
 ### Ubuntu
 
 ```bash
-sudo dpkg -i linux/SSHTools-0.3.57-amd64.deb
+sudo dpkg -i linux/SSHTools-0.3.58-amd64.deb
 sudo apt-get install -f
 ```
 
@@ -64,6 +64,11 @@ sudo apt-get install -f
 - 远程配置文件编辑和压缩日志分析
 
 ## 更新记录
+
+### 0.3.58（2026-12-28）
+
+- **修复日志关闭“换行”后右侧超出屏幕**：为日志查看器外层及各层弹性容器补齐 `min-width: 0` 与宽度约束，超长日志行不再把整条日志面板和工具栏撑出窗口；关闭“换行”时日志正文只在自身区域内横向滚动，时间/级别列固定左侧，工具栏按可用宽度正常换行显示“正则 / 滚动 / 计数”等控件。
+- 验收：Ubuntu v0.3.58 实测打开含超长单行的日志并关闭“换行”，日志行不会撑宽窗口或截断工具栏，日志区可独立横向/纵向滚动；重新开启“换行”后自动折行正常；Windows exe 与 Ubuntu deb 版本号一致。
 
 ### 0.3.57（2026-12-25）
 
@@ -205,3 +210,4 @@ npx tauri build
 ```bash
 sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 ```
+
